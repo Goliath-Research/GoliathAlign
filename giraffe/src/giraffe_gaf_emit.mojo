@@ -8,6 +8,7 @@
 from std.collections import List
 from std.python import Python, PythonObject
 
+from align_errors import AlignIoError, CoordTranslationError
 from giraffe_hit import AlignmentHit
 from giraffe_named_coords import (
     NamedCoordsMojo,
@@ -87,9 +88,9 @@ def _append_gaf_line(
             pstart = ps
             pend = pstart + qlen_i
         except e:
-            path = hit.path
-            pstart = 0
-            pend = qlen_i
+            raise CoordTranslationError(
+                hit.query_name, hit.path, String(e)
+            ).to_error()
 
     var plen_s = qlen
     if pend > qlen_i:
@@ -218,14 +219,16 @@ def open_gaf_write(path: String) raises -> PythonObject:
     return wrap
 
 
+def _is_gaf_wrap(fh: PythonObject) raises -> Bool:
+    var builtins = Python.import_module("builtins")
+    if not Bool(builtins.isinstance(fh, builtins.dict)):
+        return False
+    return Bool(fh.__contains__("gaf"))
+
+
 def append_gaf_hits(fh: PythonObject, hits: List[AlignmentHit]) raises -> Int:
     """Write mapped hits (skip path=*); return lines written."""
-    var is_wrap: Bool
-    try:
-        _ = fh["gaf"]
-        is_wrap = True
-    except:
-        is_wrap = False
+    var is_wrap = _is_gaf_wrap(fh)
     if not is_wrap:
         if _emit_mode_sam():
             return append_sam_hits(fh, hits)
@@ -271,21 +274,29 @@ def close_emit(fh: PythonObject) raises:
     if _emit_mode_sam():
         close_sam_write(fh)
         return
-    var is_wrap: Bool
-    try:
-        _ = fh["gaf"]
-        is_wrap = True
-    except:
-        is_wrap = False
+    var is_wrap = _is_gaf_wrap(fh)
     if not is_wrap:
         fh.close()
         return
     var os_mod = Python.import_module("os")
+    var errno_mod = Python.import_module("errno")
     var fd = Int(py=fh["fd"])
+    var out_path = String(fh["path"])
+    # Pipes / special filesystems may reject fsync with EINVAL/EROFS/EOPNOTSUPP;
+    # real I/O failures (EIO, ENOSPC, EBADF, ...) must propagate.
     try:
         _ = os_mod.fsync(fd)
-    except:
-        pass
+    except e:
+        var msg = String(e)
+        var einval_s = "[Errno " + String(Int(py=errno_mod.EINVAL)) + "]"
+        var erofs_s = "[Errno " + String(Int(py=errno_mod.EROFS)) + "]"
+        var enotsup_s = "[Errno " + String(Int(py=errno_mod.EOPNOTSUPP)) + "]"
+        if (
+            msg.find(einval_s) < 0
+            and msg.find(erofs_s) < 0
+            and msg.find(enotsup_s) < 0
+        ):
+            raise AlignIoError("fsync", out_path, msg).to_error()
     _ = os_mod.close(fd)
     fh["fd"] = -1
     var named = named_coords_from_wrap(fh)

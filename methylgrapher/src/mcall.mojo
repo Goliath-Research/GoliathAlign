@@ -15,6 +15,7 @@ from std.collections import Dict, List
 from std.python import Python, PythonObject
 from std.sys import exit
 
+from align_errors import MethylCallError
 from gfa import GraphicalFragmentAssemblyMemory
 from mcall_core import AlignmentPath, Indel, alignment_path_parse, cs_tag_parse
 from utility import bool_from_str, open_text_write, phred_to_int, reverse_complement
@@ -606,11 +607,15 @@ def run_methylcall_native(args: List[String]) raises -> Int:
         methylation_outputs.append(open_text_write(mo))
 
     var total_frags = 0
+    var eof_sentinel = builtins.object()
+    var eof_id = Int(py=builtins.id(eof_sentinel))
     while True:
         var batch_obj: PythonObject
         try:
-            batch_obj = builtins.next(batch_iter)
-        except:
+            batch_obj = builtins.next(batch_iter, eof_sentinel)
+        except e:
+            raise MethylCallError("batch_iter", total_frags, String(e)).to_error()
+        if Int(py=builtins.id(batch_obj)) == eof_id:
             break
 
         var n_frags = Int(py=builtins.len(batch_obj))
@@ -627,14 +632,17 @@ def run_methylcall_native(args: List[String]) raises -> Int:
                 parsed.append(_python_alignment_to_parsed(best[ai]))
             frag_alignments.append(parsed^)
 
-        # Per-fragment call results (filled under parallelize).
+        # Per-fragment call results and error slots (filled under parallelize).
         var frag_results = List[MethylCallResult]()
+        var frag_errors = List[String]()
         for _ in range(n_frags):
             frag_results.append(MethylCallResult())
+            frag_errors.append(String(""))
 
         def work(fi: Int) {
             imm frag_alignments,
             mut frag_results,
+            mut frag_errors,
             imm gfa_instance,
             imm cg_only,
             imm genotyping_cytosine,
@@ -650,9 +658,14 @@ def run_methylcall_native(args: List[String]) raises -> Int:
                     perform_gcall=genotyping_cytosine,
                 )
             except e:
-                print("Native MethylCall fragment error:", e)
+                frag_errors[fi] = String(e)
 
         parallelize(work, n_frags, process_count)
+        for fi in range(n_frags):
+            if frag_errors[fi].byte_length() > 0:
+                raise MethylCallError(
+                    "fragment_call", total_frags + fi, frag_errors[fi]
+                ).to_error()
 
         # Write shard tmp lines. Always emit the full 5-column form so merge
         # is independent of cross-fragment segment-run compression.

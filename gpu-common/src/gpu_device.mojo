@@ -3,6 +3,7 @@
 from std.collections import List
 from std.python import Python
 
+from align_errors import GpuBackendError, validate_align_device_name
 from gpu_kernels import (
     kernel_target_label,
     probe_device_context,
@@ -54,13 +55,10 @@ def select_device(requested: String) raises -> String:
             if String(r3.returncode) == "0":
                 return String(DEVICE_AMD)
         return String(DEVICE_CPU)
-    if req == "cuda":
-        return String(DEVICE_NVIDIA)
-    if req == "hip" or req == "rocm":
-        return String(DEVICE_AMD)
-    if req == "cpu" or req == "nvidia" or req == "amd":
-        return req
-    raise Error("unknown giraffe device: " + requested)
+    try:
+        return validate_align_device_name(req)
+    except e:
+        raise e.to_error()
 
 
 def require_device_or_raise(device: String) raises -> String:
@@ -88,15 +86,13 @@ def require_device_or_raise(device: String) raises -> String:
     # non-cpu pins so silent CPU map cannot masquerade as GPU Giraffe).
     if require == "" or require == "1" or require == "true" or require == "yes":
         if resolved == DEVICE_NVIDIA or resolved == DEVICE_AMD:
-            raise Error(
-                "align device="
-                + resolved
-                + " but DeviceContext backend="
-                + backend
-                + ". Set MODULAR_NVPTX_COMPILER_PATH to system ptxas "
+            raise GpuBackendError(
+                resolved,
+                backend,
+                "DeviceContext unavailable. Set MODULAR_NVPTX_COMPILER_PATH to system ptxas "
                 + "(NVIDIA driver <580) or upgrade driver ≥580; "
-                + "or set METHYLGRAPHER_GPU_REQUIRE=0 to allow host fallback."
-            )
+                + "or set METHYLGRAPHER_GPU_REQUIRE=0 to allow host fallback.",
+            ).to_error()
     print("WARNING: GPU DeviceContext unavailable; continuing on host kernels")
     return resolved
 
@@ -121,12 +117,12 @@ def extract_kmers_batch(
         var os_mod = Python.import_module("os")
         var require = String(os_mod.environ.get("METHYLGRAPHER_GPU_REQUIRE", "")).lower()
         if require == "" or require == "1" or require == "true" or require == "yes":
-            raise Error(
-                "DeviceContext seed failed for device="
-                + resolved
-                + ": "
+            raise GpuBackendError(
+                resolved,
+                "devicecontext",
+                "seed failed: "
                 + String(e)
-                + " (CuPy fallback disabled on production path)"
-            )
+                + " (CuPy fallback disabled on production path)",
+            ).to_error()
         print("DeviceContext seed failed; host k-mers (GPU_REQUIRE off): ", e)
         return extract_kmers_batch_cpu(seqs, k)

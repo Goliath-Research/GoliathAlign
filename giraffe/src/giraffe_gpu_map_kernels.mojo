@@ -10,6 +10,7 @@ from std.memory import Pointer, unsafe_memcpy, unsafe_memset
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
+from align_errors import AlignIoError, FastqFormatError, GpuBackendError
 from giraffe_fastq import giraffe_fq_read_header_seq
 from giraffe_gaf_emit import append_gaf_hits
 from giraffe_gpu_index import (
@@ -793,6 +794,8 @@ def gpu_native_stream_loop(
             var emit_n = 0
             var ov_fail0 = 0
             var ov_fail1 = 0
+            var ov_err0 = String("")
+            var ov_err1 = String("")
 
             if has_pref:
                 batch1 = pref1^
@@ -818,6 +821,8 @@ def gpu_native_stream_loop(
                     mut batch2,
                     mut ov_fail0,
                     mut ov_fail1,
+                    mut ov_err0,
+                    mut ov_err1,
                 }:
                     try:
                         if wi == 0:
@@ -832,21 +837,25 @@ def gpu_native_stream_loop(
                                 if paired:
                                     var r2 = _read_one_gpu_pipe(fq.r2)
                                     if r2.name.byte_length() == 0:
-                                        raise Error(
-                                            "paired FASTQ length mismatch (R2 ended early)"
-                                        )
+                                        raise FastqFormatError(
+                                            "",
+                                            "paired FASTQ length mismatch (R2 ended early)",
+                                        ).to_error()
                                     batch2.append(r2^)
                                 i += 1
                     except e:
                         if wi == 0:
                             ov_fail0 = 1
+                            ov_err0 = String(e)
                         else:
                             ov_fail1 = 1
-                        print("mojo_stream emit||fastq overlap worker", wi, e)
+                            ov_err1 = String(e)
 
                 parallelize(ov_work, 2, 2)
-                if ov_fail0 != 0 or ov_fail1 != 0:
-                    raise Error("Giraffe emit||FASTQ overlap worker failed")
+                if ov_fail0 != 0:
+                    raise AlignIoError("giraffe_emit_gaf", "", ov_err0).to_error()
+                if ov_fail1 != 0:
+                    raise FastqFormatError("", ov_err1).to_error()
                 n_written += emit_n
                 pending_hits = List[AlignmentHit]()
                 has_pending = False
@@ -1025,6 +1034,8 @@ def gpu_native_stream_loop(
                 var next_paired = paired
                 var prefetch_ok = 1
                 var sync_fail = 0
+                var sync_err = String("")
+                var prefetch_err = String("")
                 def sync_or_prefetch(wi: Int) {
                     mut ctx,
                     imm batch_size,
@@ -1034,6 +1045,8 @@ def gpu_native_stream_loop(
                     mut next2,
                     mut sync_fail,
                     mut prefetch_ok,
+                    mut sync_err,
+                    mut prefetch_err,
                 }:
                     try:
                         if wi == 0:
@@ -1048,21 +1061,29 @@ def gpu_native_stream_loop(
                                 if next_paired:
                                     var r2 = _read_one_gpu_pipe(fq.r2)
                                     if r2.name.byte_length() == 0:
-                                        raise Error(
-                                            "paired FASTQ length mismatch (R2 ended early)"
-                                        )
+                                        raise FastqFormatError(
+                                            "",
+                                            "paired FASTQ length mismatch (R2 ended early)",
+                                        ).to_error()
                                     next2.append(r2^)
                                 i += 1
                     except e:
                         if wi == 0:
                             sync_fail = 1
+                            sync_err = String(e)
                         else:
                             prefetch_ok = 0
-                        print("mojo_stream sync||prefetch worker", wi, e)
+                            prefetch_err = String(e)
 
                 parallelize(sync_or_prefetch, 2, 2)
                 if sync_fail != 0:
-                    raise Error("Giraffe DeviceContext synchronize failed")
+                    raise GpuBackendError(
+                        dev, backend, "DeviceContext synchronize failed: " + sync_err
+                    ).to_error()
+                if prefetch_ok == 0:
+                    raise FastqFormatError(
+                        "", "FASTQ prefetch failed: " + prefetch_err
+                    ).to_error()
                 var t_sync_pref = time.perf_counter()
                 if prefetch_ok != 0 and len(next1) > 0:
                     pref1 = next1^

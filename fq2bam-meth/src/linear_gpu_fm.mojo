@@ -12,6 +12,7 @@ from std.python import Python, PythonObject
 from std.sys import has_accelerator
 from std.time import perf_counter as _tick
 
+from align_errors import AlignIoError, FastqFormatError
 from gpu_device import select_device
 from gpu_kernels import _device_api, kernel_target_label, probe_device_context
 from linear_extend import hit_to_sam_line, pair_hits, LinearHit
@@ -73,8 +74,8 @@ def _write_sam_header_fm(fh: PythonObject, index: FmIndex) raises:
     fh.write("@PG\tID:MojoFq2bamMeth\tPN:MojoFq2bamMeth\tVN:0.1.0-mojo-fm\n")
     try:
         fh.flush()
-    except:
-        pass
+    except e:
+        raise AlignIoError("flush_sam_header", "", String(e)).to_error()
 
 
 def _sam_with_rg_fm(h: LinearHit) raises -> String:
@@ -2657,11 +2658,15 @@ def map_fastq_fm_gpu(
                 )
                 var ov_packed = List[Int](length=1, fill=0)
                 var ov_fail = List[Int](length=2, fill=0)
+                var ov_err = List[String]()
+                ov_err.append(String(""))
+                ov_err.append(String(""))
                 var ov_t = List[Float64](length=2, fill=Float64(0))
 
                 def ov_work(i: Int) {
                     mut ov_packed,
                     mut ov_fail,
+                    mut ov_err,
                     mut ov_t,
                     mut fq_stream,
                     mut arena_spare,
@@ -2756,12 +2761,14 @@ def map_fastq_fm_gpu(
                             fq_read_batch(fq_stream, arena_spare, batch_size)
                     except e:
                         ov_fail[i] = 1
-                        print("MojoLinear GPU-fm overlap worker", i, e)
+                        ov_err[i] = String(e)
                     ov_t[i] = _tick() - tw
 
                 parallelize(ov_work, 2, 2)
-                if ov_fail[0] != 0 or ov_fail[1] != 0:
-                    raise Error("FM pack||FASTQ overlap worker failed")
+                if ov_fail[0] != 0:
+                    raise AlignIoError("fm_pack_bam", out_sam, ov_err[0]).to_error()
+                if ov_fail[1] != 0:
+                    raise FastqFormatError(fq1, ov_err[1]).to_error()
                 _ = bam_arena.append_raw(
                     Int(bam_blob.unsafe_ptr()), ov_packed[0]
                 )

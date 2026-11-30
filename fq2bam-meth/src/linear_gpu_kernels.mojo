@@ -5,6 +5,7 @@
 
 from std.collections import List
 
+from align_errors import GpuBackendError
 from gpu_device import extract_kmers_batch, select_device
 from gpu_kernels import (
     kernel_target_label,
@@ -58,13 +59,11 @@ def seed_kmers_portable(
 
     if resolved == "nvidia" or resolved == "amd":
         if require_on and not backend.startswith("devicecontext-"):
-            raise Error(
-                "MojoLinear GPU_REQUIRE: device="
-                + resolved
-                + " backend="
-                + backend
-                + " (need DeviceContext cuda/hip)"
-            )
+            raise GpuBackendError(
+                resolved,
+                backend,
+                "MojoLinear GPU_REQUIRE active (need DeviceContext cuda/hip)",
+            ).to_error()
 
     if resolved == "cpu" or backend.startswith("devicecontext-cpu"):
         var out = List[List[String]]()
@@ -75,7 +74,9 @@ def seed_kmers_portable(
     try:
         return extract_kmers_batch(resolved, seqs, k)
     except e:
-        print("linear GPU helper unavailable; CPU seeds: ", e)
+        if require_on and (resolved == "nvidia" or resolved == "amd"):
+            raise GpuBackendError(resolved, backend, String(e)).to_error()
+        print("linear GPU helper unavailable (GPU_REQUIRE off); CPU seeds: ", e)
         var out2 = List[List[String]]()
         for s in seqs:
             out2.append(extract_kmers(s, k))

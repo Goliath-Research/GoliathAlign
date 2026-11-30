@@ -40,6 +40,12 @@ jobs:
             methylgrapher/src/main.mojo help
           ./bin/methylGrapher help
 
+      - name: Mojo typed error unit tests
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pixi/bin:$PATH"
+          pixi run mojo run -I gpu-common/src gpu-common/tests/test_align_errors.mojo
+
       - name: Pyrefly
         run: |
           set -euo pipefail

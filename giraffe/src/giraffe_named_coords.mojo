@@ -7,6 +7,7 @@ from std.ffi import external_call
 from std.memory import Pointer
 from std.python import Python, PythonObject
 
+from align_errors import AlignIndexError
 from mojo_align_env import ensure_python_path
 
 
@@ -118,7 +119,9 @@ def named_coords_open_from_dir(index_dir: String) raises -> NamedCoordsMojo:
     var addr_i = Int(addr)
     if addr_i == -1 or addr_i == 0:
         _ = os_mod.close(fd)
-        raise Error("named_coords mmap failed: " + String(nodes))
+        raise AlignIndexError(
+            "named_coords", String(nodes), "mmap failed"
+        ).to_error()
     out.addr = addr_i
     out.nbytes = size
     out.fd = fd
@@ -178,6 +181,11 @@ def named_coords_close(mut idx: NamedCoordsMojo) raises:
 
 def named_coords_from_wrap(wrap: PythonObject) raises -> NamedCoordsMojo:
     var idx = NamedCoordsMojo()
+    var builtins = Python.import_module("builtins")
+    if not Bool(builtins.isinstance(wrap, builtins.dict)):
+        return idx^
+    if not Bool(wrap.__contains__("named_addr")):
+        return idx^
     try:
         var addr = Int(py=wrap["named_addr"])
         if addr == 0:
@@ -187,8 +195,10 @@ def named_coords_from_wrap(wrap: PythonObject) raises -> NamedCoordsMojo:
         idx.fd = Int(py=wrap["named_fd"])
         idx.n_nodes = Int(py=wrap["named_n_nodes"])
         idx.alive = True
-    except:
-        pass
+    except e:
+        raise AlignIndexError(
+            "named_coords_wrap", "", "corrupt named_coords wrapper: " + String(e)
+        ).to_error()
     return idx^
 
 

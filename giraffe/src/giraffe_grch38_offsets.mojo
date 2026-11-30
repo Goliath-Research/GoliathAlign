@@ -9,6 +9,8 @@ from std.collections import List
 from std.memory import Pointer
 from std.python import Python, PythonObject
 
+from align_errors import parse_non_negative_int_field
+
 comptime UNSET_CHROM: UInt32 = 0xFFFFFFFF
 comptime RECORD_BYTES: Int = 16
 
@@ -106,13 +108,17 @@ struct Grch38Offsets(Copyable, Movable):
                     self.chroms.append(line)
                     self.chrom_lens.append(0)
                 else:
-                    self.chroms.append(String(line[byte = 0:tab]))
+                    var chrom_name = String(line[byte = 0:tab])
+                    self.chroms.append(chrom_name)
                     var ln_s = String(line[byte = tab + 1 : line.byte_length()])
-                    var ln = 0
+                    var ln: Int
                     try:
-                        ln = Int(ln_s)
-                    except:
-                        ln = 0
+                        ln = parse_non_negative_int_field(
+                            "grch38_chroms", chrom_path, chrom_name, ln_s
+                        )
+                    except e:
+                        cfh.close()
+                        raise e.to_error()
                     self.chrom_lens.append(ln)
             cfh.close()
         self.loaded = True

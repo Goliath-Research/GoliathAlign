@@ -11,6 +11,7 @@ from std.collections import List
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
+from align_errors import parse_positive_int_config
 from mojo_align_env import getenv_align
 from giraffe_device import require_device_or_raise
 from giraffe_dist import cluster_seed_hits
@@ -124,12 +125,9 @@ def _read_one_pipe(mut pipe: FastqPipe) raises -> StreamRead:
 def _batch_size() raises -> Int:
     var raw = getenv_align("READ_BATCH", "8192")
     try:
-        var n = Int(raw)
-        if n < 1:
-            return 8192
-        return n
+        return parse_positive_int_config("GOLIATH_ALIGN_READ_BATCH", raw)
     except e:
-        return 8192
+        raise e.to_error()
 
 
 def _stage_enabled() raises -> Bool:

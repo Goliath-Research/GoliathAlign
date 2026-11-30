@@ -6,6 +6,7 @@
 
 from std.python import Python
 
+from align_errors import GpuBackendError
 from giraffe_min_index import MojoMinIndex
 from giraffe_pack import DensePack
 
@@ -122,4 +123,4 @@ def require_gpu_index_capacity(meta: GpuIndexMeta, device: String) raises:
             gpu_index_science_bytes(meta), device=device
         )
     except e:
-        raise Error(String(e))
+        raise GpuBackendError(device, "hbm_preflight", String(e)).to_error()

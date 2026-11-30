@@ -20,10 +20,7 @@ def main() raises:
     var gzip = Python.import_module("gzip")
     var os_mod = Python.import_module("os")
     var d = String("/tmp/mojo_fq_test")
-    try:
-        _ = os_mod.makedirs(d)
-    except:
-        pass
+    _ = os_mod.makedirs(d, exist_ok=True)
     var r1 = d + "/r1.fq"
     var r2 = d + "/r2.fq"
     var r1gz = d + "/r1.fq.gz"

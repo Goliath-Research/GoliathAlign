@@ -11,6 +11,7 @@ from std.collections import List
 from std.python import Python, PythonObject
 from std.sys import argv as sys_argv, exit
 
+from align_errors import AlignIoError, parse_positive_int_config
 from linear_extend import extend_read, extend_read_with_seeds, hit_to_sam_line, pair_hits
 from linear_gpu_fm import map_fastq_fm_gpu
 from linear_gpu_kernels import seed_kmers_portable
@@ -112,18 +113,18 @@ def _write_sam_header(fh: PythonObject, index: LinearIndex) raises:
     fh.write("@PG\tID:MojoFq2bamMeth\tPN:MojoFq2bamMeth\tVN:0.1.0-mojo\n")
     try:
         fh.flush()
-    except:
-        pass
+    except e:
+        raise AlignIoError("flush_sam_header", "", String(e)).to_error()
 
 
 def _batch_size() raises -> Int:
     # Keep batches modest: GPU seed is cheap; host locate must stay responsive.
     var os_mod = Python.import_module("os")
     var raw = String(os_mod.environ.get("METHYLGRAPHER_LINEAR_READ_BATCH", "4096"))
-    var n = Int(raw)
-    if n < 1:
-        return 4096
-    return n
+    try:
+        return parse_positive_int_config("METHYLGRAPHER_LINEAR_READ_BATCH", raw)
+    except e:
+        raise e.to_error()
 
 
 def map_fastq_to_sam(
@@ -300,8 +301,8 @@ def map_fastq_to_sam(
             )
             try:
                 fh.flush()
-            except:
-                pass
+            except e:
+                raise AlignIoError("flush_sam", out_sam, String(e)).to_error()
 
     fh1.close()
     if paired:

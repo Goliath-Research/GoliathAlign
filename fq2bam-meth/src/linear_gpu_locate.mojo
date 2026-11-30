@@ -15,6 +15,7 @@ from std.collections import Dict, List
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
+from align_errors import AlignIoError
 from gpu_device import select_device
 from gpu_kernels import _device_api, kernel_target_label, probe_device_context
 from linear_extend import hit_to_sam_line, pair_hits, LinearHit
@@ -204,8 +205,8 @@ def _write_sam_header(fh: PythonObject, index: LinearIndex) raises:
     fh.write("@PG\tID:MojoFq2bamMeth\tPN:MojoFq2bamMeth\tVN:0.1.0-mojo\n")
     try:
         fh.flush()
-    except:
-        pass
+    except e:
+        raise AlignIoError("flush_sam_header", "", String(e)).to_error()
 
 
 def _require_hbm(science_bytes: Int, device: String) raises:
@@ -2731,8 +2732,8 @@ def map_fastq_dense_gpu_locate(
                 )
                 try:
                     fh.flush()
-                except:
-                    pass
+                except e:
+                    raise AlignIoError("flush_sam", out_sam, String(e)).to_error()
 
             # Promote prefetched next batch (already packed during pass-0).
             if next_ready:
