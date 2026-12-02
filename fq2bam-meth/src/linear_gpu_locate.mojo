@@ -1862,15 +1862,14 @@ def map_fastq_dense_gpu_locate(
                 var si = Int(0)
                 while si < n_seq:
                     var s = seqs[si]
-                    var L = s.byte_length()
+                    var sb = s.as_bytes()
+                    var L = len(sb)
                     host_lens[si] = UInt32(L)
                     var base = si * max_len
                     var p = Int(0)
                     while p < max_len:
                         if p < L:
-                            host_bases[base + p] = UInt8(
-                                ord(s[byte = p : p + 1])
-                            )
+                            host_bases[base + p] = sb[p]
                         else:
                             host_bases[base + p] = 78
                         p += 1
@@ -2079,15 +2078,14 @@ def map_fastq_dense_gpu_locate(
                 var nsi = Int(0)
                 while nsi < next_n_seq:
                     var ns = next_seqs[nsi]
-                    var nLen = ns.byte_length()
+                    var nsb = ns.as_bytes()
+                    var nLen = len(nsb)
                     next_host_lens[nsi] = UInt32(nLen)
                     var nbase = nsi * next_max_len
                     var np = Int(0)
                     while np < next_max_len:
                         if np < nLen:
-                            next_host_bases[nbase + np] = UInt8(
-                                ord(ns[byte = np : np + 1])
-                            )
+                            next_host_bases[nbase + np] = nsb[np]
                         else:
                             next_host_bases[nbase + np] = 78
                         np += 1

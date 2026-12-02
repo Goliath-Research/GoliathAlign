@@ -193,7 +193,7 @@ struct FmIndex(Copyable, Movable):
         var v: UInt32 = 0
         var b = 0
         while b < 4:
-            v |= UInt32(p[b]) << (UInt32(b) * 8)
+            v |= UInt32(p[unsafe_offset=b]) << (UInt32(b) * 8)
             b += 1
         return v
 
@@ -208,7 +208,7 @@ struct FmIndex(Copyable, Movable):
             return 4
         var byte = Pointer[UInt8, MutAnyOrigin](
             unsafe_from_address=self.pac_addr + (pos >> 2)
-        )[0]
+        )[]
         return Int((byte >> UInt8(((~pos) & 3) << 1)) & 3)
 
     @staticmethod
@@ -300,7 +300,7 @@ struct FmIndex(Copyable, Movable):
         var l = self.seq_len
         var i = length - 1
         while i >= 0:
-            var c = Int(codes[i])
+            var c = Int(codes[unsafe_offset=i])
             if c > 3:
                 return FmMatch()
             var ok = self.occ(Int(k) - 1, c)

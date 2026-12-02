@@ -187,12 +187,13 @@ def seed_kmers_on_device(
             var i = 0
             while i < n_reads:
                 var s = seqs[i]
-                var L = s.byte_length()
+                var sb = s.as_bytes()
+                var L = len(sb)
                 var base = i * max_len
                 var p = 0
                 while p < max_len:
                     if p < L:
-                        host_bases[base + p] = UInt8(ord(s[byte = p : p + 1]))
+                        host_bases[base + p] = sb[p]
                     else:
                         host_bases[base + p] = 78
                     p += 1

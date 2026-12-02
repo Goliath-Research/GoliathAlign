@@ -62,7 +62,8 @@ def pack_base(b: UInt8) -> UInt8:
 def minimizers_of_seq(seq: String, k: Int, w: Int) raises -> List[MinimizerOcc]:
     """Giraffe-style forward-window minimizers (RC-aware Key64 / wang hash)."""
     var out = List[MinimizerOcc]()
-    var n = seq.byte_length()
+    var seq_bytes = seq.as_bytes()
+    var n = len(seq_bytes)
     var win = k + w - 1
     if n < win or k < 1 or w < 1:
         return out^
@@ -88,7 +89,7 @@ def minimizers_of_seq(seq: String, k: Int, w: Int) raises -> List[MinimizerOcc]:
             var rk = UInt64(0)
             var j = 0
             while j < k:
-                var code = pack_base(UInt8(ord(seq[byte = pos + j : pos + j + 1])))
+                var code = pack_base(seq_bytes[pos + j])
                 if code > 3:
                     ok = False
                     break
@@ -98,7 +99,7 @@ def minimizers_of_seq(seq: String, k: Int, w: Int) raises -> List[MinimizerOcc]:
                 break
             j = k - 1
             while j >= 0:
-                var code_r = pack_base(UInt8(ord(seq[byte = pos + j : pos + j + 1])))
+                var code_r = pack_base(seq_bytes[pos + j])
                 rk = ((rk << 2) | (UInt64(code_r) ^ 3)) & key_mask
                 j -= 1
             var fh = wang_hash_64(fk)
@@ -365,12 +366,13 @@ def minimizers_batch_devicecontext(
             var ri = 0
             while ri < n_reads:
                 var s = seqs[ri]
-                var L = s.byte_length()
+                var sb = s.as_bytes()
+                var L = len(sb)
                 var base = ri * max_len
                 var p = 0
                 while p < max_len:
                     if p < L:
-                        host_bases[base + p] = UInt8(ord(s[byte = p : p + 1]))
+                        host_bases[base + p] = sb[p]
                     else:
                         host_bases[base + p] = 78
                     p += 1

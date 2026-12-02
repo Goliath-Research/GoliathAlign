@@ -1,5 +1,5 @@
 # gpu-common/tests/test_align_errors.mojo
-# Unit tests for typed Mojo 1.2 error structs and parsers in align_errors.mojo.
+# Unit tests for typed Mojo error structs and parsers in align_errors.mojo.
 # Run: `pixi run mojo -I gpu-common/src gpu-common/tests/test_align_errors.mojo`
 
 from std.sys import exit

@@ -8,7 +8,7 @@ GoliathAlign's toolchain is the pixi environment in the repository root. The loc
 | `linux-aarch64` | Linux ARM64 |
 | `osx-arm64` | macOS Apple Silicon |
 
-Pixi installs Mojo / MAX (`max` 26.7 and `mojo` 1.2), Python (3.14), pytest, and Pyrefly. It does not install `samtools`, `bwa`, or `vg`.
+Pixi installs Mojo / MAX (`max` 26.8 and `mojo` 1.3 via `max-nightly`), Python (3.14), pytest, and Pyrefly. It does not install `samtools`, `bwa`, or `vg`.
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash   # once, if pixi is not on PATH

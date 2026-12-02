@@ -851,13 +851,14 @@ def map_fastq_dense_gpu_speed(
             var si = Int(0)
             while si < n_seq:
                 var s = seqs[si]
-                var L = s.byte_length()
+                var sb = s.as_bytes()
+                var L = len(sb)
                 host_lens[si] = UInt32(L)
                 var base = si * max_len
                 var p = Int(0)
                 while p < max_len:
                     if p < L:
-                        host_bases[base + p] = UInt8(ord(s[byte = p : p + 1]))
+                        host_bases[base + p] = sb[p]
                     else:
                         host_bases[base + p] = 78
                     p += 1

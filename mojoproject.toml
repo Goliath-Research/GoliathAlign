@@ -9,7 +9,7 @@ authors = ["David Izada Rodriguez <davidizadar@GoliathResearch.com>"]
 # Mojo standard library is bundled with the MAX/Mojo toolchain.
 
 [tool.magic]
-channel = "https://conda.modular.com/max"
+channel = "https://conda.modular.com/max-nightly"
 
 [scripts]
 run = "mojo -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src -I numeric/src methylgrapher/src/main.mojo"

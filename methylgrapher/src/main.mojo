@@ -1,5 +1,5 @@
 # src/main.mojo
-# methylGrapher-mojo CLI dispatcher — Mojo 1.1 entry point.
+# methylGrapher-mojo CLI dispatcher — Mojo 1.3 entry point.
 #
 # Native: help, vg_check, Align, MojoGiraffe, MethylCall, MergeCpG,
 # ConversionRate. PrepareGenome / Main / MergeGAF forward to engine.cli via
