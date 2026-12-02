@@ -292,9 +292,9 @@ def close_emit(fh: PythonObject) raises:
         var erofs_s = "[Errno " + String(Int(py=errno_mod.EROFS)) + "]"
         var enotsup_s = "[Errno " + String(Int(py=errno_mod.EOPNOTSUPP)) + "]"
         if (
-            msg.find(einval_s) < 0
-            and msg.find(erofs_s) < 0
-            and msg.find(enotsup_s) < 0
+            einval_s not in msg
+            and erofs_s not in msg
+            and enotsup_s not in msg
         ):
             raise AlignIoError("fsync", out_path, msg).to_error()
     _ = os_mod.close(fd)

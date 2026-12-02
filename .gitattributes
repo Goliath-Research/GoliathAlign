@@ -1,2 +1,6 @@
 # SCM syntax highlighting & preventing 3-way merges
 pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff
+
+# Keep shell launchers and scripts LF even on Windows/WSL checkouts
+*.sh text eol=lf
+bin/* text eol=lf

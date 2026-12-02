@@ -1,9 +1,10 @@
 # Release 0.1.0-jammy
 
-Release **0.1.0-jammy** is the Ubuntu 22.04 (Jammy) x86-64 host runtime. The GitHub release tag is `v0.1.0-jammy`. The asset name is:
+Release **0.1.0-jammy** provides the Ubuntu 22.04 (Jammy) Linux host runtimes (`amd64` and `arm64`). The GitHub release tag is `v0.1.0-jammy`. The asset names are:
 
 ```text
 goliath-align-host-linux-amd64-jammy.tar.gz
+goliath-align-host-linux-arm64-jammy.tar.gz
 ```
 
 The tarball contains a single top-level directory, `goliath-align/`. Unpacking it gives a tree that runs `methylGrapher` with the Mojo toolchain frozen inside `mojo-env/`. It does not use pixi at run time.
@@ -26,7 +27,7 @@ The tarball contains a single top-level directory, `goliath-align/`. Unpacking i
 | `mojo-env/share/max/modular.cfg` | Modular config with the pixi prefix rewritten to `__GOLIATH_ALIGN_HOME__/mojo-env` |
 | `cuda/bin/ptxas` | Copied only when the build image already has `ptxas` |
 | `VERSION.txt` | Version string (`0.1.0-jammy` for this release) |
-| `HOST_RUNTIME.txt` | `os=ubuntu-22.04` and `arch=amd64` |
+| `HOST_RUNTIME.txt` | `os=ubuntu-22.04` and `arch=amd64` (or `arch=arm64`) |
 
 The script refuses to finish if `bin/methylGrapher` or `mojo-env/bin/mojo` is missing.
 
@@ -58,12 +59,18 @@ The version written into `VERSION.txt` is the `version` workflow input when that
 
 After packaging, the workflow starts `ubuntu:22.04` with `--network none`, mounts the tree at `/opt/goliath-align`, and runs `methylGrapher help`. If that process exits non-zero, it retries with `METHYLGRAPHER_MCALL_ENGINE=python`. It then invokes `MojoFq2bamMeth`, `MethylCall`, `MergeCpG`, `ConversionRate`, and `QC` with `--help`. `QC` is not a command in `engine/cli.py` or `main.mojo`; the workflow keeps going when that invocation fails. The asset is uploaded to the GitHub release for tag `v<version>`, creating that release when it does not already exist.
 
-Building the same archive locally:
+Building the same archive locally (`--arch amd64` default, or `--arch arm64` on ARM64 Linux or Docker Desktop with QEMU):
 
 ```bash
 bash scripts/package_host_runtime.sh \
+  --arch amd64 \
   --version 0.1.0-jammy \
   --output "$PWD/goliath-align-host-linux-amd64-jammy.tar.gz"
+
+bash scripts/package_host_runtime.sh \
+  --arch arm64 \
+  --version 0.1.0-jammy \
+  --output "$PWD/goliath-align-host-linux-arm64-jammy.tar.gz"
 ```
 
-The build needs Docker or Podman and pulls `ubuntu:22.04`. The filename stays `goliath-align-host-linux-amd64-jammy.tar.gz` for every version; the version string is inside `VERSION.txt` and in the GitHub tag.
+The build needs Docker or Podman and pulls `ubuntu:22.04` for `--platform linux/<arch>`. The asset filenames stay `goliath-align-host-linux-amd64-jammy.tar.gz` and `goliath-align-host-linux-arm64-jammy.tar.gz` for every version; the version string is inside `VERSION.txt` and in the GitHub tag.

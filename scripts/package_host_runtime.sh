@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Build a jammy (Ubuntu 22.04) host runtime tarball for GoliathOmics workers.
 #
-#   scripts/package_host_runtime.sh [--output FILE] [--version VER]
+#   scripts/package_host_runtime.sh [--arch amd64|arm64] [--output FILE] [--version VER]
 #
-# Output: goliath-align-host-linux-amd64-jammy.tar.gz containing goliath-align/
+# Output: goliath-align-host-linux-<arch>-jammy.tar.gz containing goliath-align/
 # with bin/methylGrapher, engine/, src/, scripts/, mojo-env/.
-# Built inside ubuntu:22.04 so glibc matches Clara/goliath-worker.
+# Built inside ubuntu:22.04 (--platform linux/<arch>) so glibc matches Clara/goliath-worker.
 # Needs docker or podman.
 
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-VERSION="" OUTPUT=""
+VERSION="" OUTPUT="" ARCH="amd64"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --arch) ARCH="${2:-}"; shift 2 ;;
     --output) OUTPUT="${2:-}"; shift 2 ;;
     --version) VERSION="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -22,6 +23,13 @@ done
 log() { printf '[package-host-runtime] %s\n' "$*" >&2; }
 die() { printf '[package-host-runtime] ERROR: %s\n' "$*" >&2; exit 1; }
 
+case "$ARCH" in
+  amd64|x86_64) ARCH="amd64" ;;
+  arm64|aarch64) ARCH="arm64" ;;
+  *) die "unsupported --arch '$ARCH' (expected amd64 or arm64)" ;;
+esac
+PLATFORM="linux/${ARCH}"
+
 if [[ -z "$VERSION" ]]; then
   if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     VERSION="$(git -C "$REPO_ROOT" describe --tags --always 2>/dev/null || echo 0.0.0)"
@@ -30,7 +38,7 @@ if [[ -z "$VERSION" ]]; then
     VERSION="0.0.0"
   fi
 fi
-OUTPUT="${OUTPUT:-$REPO_ROOT/goliath-align-host-linux-amd64-jammy.tar.gz}"
+OUTPUT="${OUTPUT:-$REPO_ROOT/goliath-align-host-linux-${ARCH}-jammy.tar.gz}"
 
 RT=""
 for c in docker podman; do command -v "$c" >/dev/null 2>&1 && { RT=$c; break; }; done
@@ -40,8 +48,8 @@ STAGE="$(mktemp -d)"
 trap 'sudo rm -rf "$STAGE" 2>/dev/null || rm -rf "$STAGE" 2>/dev/null || true' EXIT
 mkdir -p "$STAGE/out"
 
-log "pulling ubuntu:22.04; building host runtime (pixi + Mojo) — this takes a while"
-"$RT" pull ubuntu:22.04 >/dev/null
+log "pulling ubuntu:22.04 (${PLATFORM}); building host runtime (pixi + Mojo) — this takes a while"
+"$RT" pull --platform "$PLATFORM" ubuntu:22.04 >/dev/null
 
 # Inner script written to a file so quoting stays sane.
 cat >"$STAGE/inner.sh" <<'INNER'
@@ -59,10 +67,10 @@ rm -rf /build
 mkdir -p /build
 cp -a /src/. /build/
 cd /build
-pixi install
+pixi install --locked
 bash scripts/stage_flat_image_tree.sh /out/flat
 PIXI_ENV="/build/.pixi/envs/default"
-[[ -x "$PIXI_ENV/bin/mojo" ]] || { echo "mojo missing after pixi install" >&2; exit 1; }
+[[ -x "$PIXI_ENV/bin/mojo" ]] || { echo "mojo missing after pixi install --locked" >&2; exit 1; }
 DEST=/out/goliath-align
 rm -rf "$DEST"
 mkdir -p "$DEST"/{bin,mojo-env/bin,mojo-env/lib/mojo,mojo-env/share/max,cuda/bin,scripts}
@@ -170,11 +178,12 @@ for _ptx in /usr/bin/ptxas /usr/lib/cuda/bin/ptxas /usr/local/cuda/bin/ptxas; do
   if [[ -x "$_ptx" ]]; then cp -a "$_ptx" "$DEST/cuda/bin/ptxas"; break; fi
 done
 printf '%s\n' "${GOLIATH_ALIGN_VERSION:-0.0.0}" >"$DEST/VERSION.txt"
-printf 'os=ubuntu-22.04\narch=amd64\n' >"$DEST/HOST_RUNTIME.txt"
+printf 'os=ubuntu-22.04\narch=%s\n' "${GOLIATH_ALIGN_ARCH:-amd64}" >"$DEST/HOST_RUNTIME.txt"
 INNER
 
-"$RT" run --rm \
+"$RT" run --rm --platform "$PLATFORM" \
   -e GOLIATH_ALIGN_VERSION="$VERSION" \
+  -e GOLIATH_ALIGN_ARCH="$ARCH" \
   -v "$REPO_ROOT:/src:ro" \
   -v "$STAGE/out:/out" \
   -v "$STAGE/inner.sh:/inner.sh:ro" \

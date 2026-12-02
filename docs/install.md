@@ -17,6 +17,16 @@ pixi install
 ./bin/methylGrapher help
 ```
 
+On Windows with Docker Desktop (WSL2 engine), you can run either `linux-64` in WSL2 Ubuntu (set `pixi config set detached-environments true --global` so conda environments stay on native ext4) or `linux-aarch64` directly in a Docker container:
+
+```powershell
+docker run --rm -it --platform linux/arm64 `
+  -v C:\Work\GoliathAlign:/workspace `
+  -v goliath-align-pixi-arm64:/workspace/.pixi `
+  -w /workspace `
+  ghcr.io/prefix-dev/pixi:latest bash
+```
+
 `pixi.toml` names the workspace `mojo-align` and sets `version = "0.1.0"`. That version is the project version. The published host-runtime label is `0.1.0-jammy` ([Release](release.md)).
 
 ## Which launcher you are running

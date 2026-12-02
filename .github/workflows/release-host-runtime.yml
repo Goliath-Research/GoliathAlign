@@ -16,7 +16,17 @@ permissions:
 
 jobs:
   host-runtime:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
@@ -26,7 +36,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
           df -h /
 
-      - name: Package jammy host runtime
+      - name: Package jammy host runtime (${{ matrix.arch }})
         id: pkg
         run: |
           set -euo pipefail
@@ -36,15 +46,16 @@ jobs:
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           bash scripts/package_host_runtime.sh \
+            --arch "${{ matrix.arch }}" \
             --version "$VER" \
-            --output "${{ runner.temp }}/goliath-align-host-linux-amd64-jammy.tar.gz"
+            --output "${{ runner.temp }}/goliath-align-host-linux-${{ matrix.arch }}-jammy.tar.gz"
 
-      - name: Offline help gate (ubuntu:22.04 --network none)
+      - name: Offline help gate (ubuntu:22.04 linux/${{ matrix.arch }} --network none)
         run: |
           set -euo pipefail
           STAGE="${{ runner.temp }}/ga-check"
           mkdir -p "$STAGE"
-          tar -C "$STAGE" -xzf "${{ runner.temp }}/goliath-align-host-linux-amd64-jammy.tar.gz"
+          tar -C "$STAGE" -xzf "${{ runner.temp }}/goliath-align-host-linux-${{ matrix.arch }}-jammy.tar.gz"
           printf '%s\n' \
             '#!/usr/bin/env bash' \
             'set -euo pipefail' \
@@ -71,22 +82,41 @@ jobs:
             'done' \
             >"$STAGE/probe.sh"
           chmod +x "$STAGE/probe.sh"
-          docker pull ubuntu:22.04
-          docker run --rm --network none --user 0 \
+          docker pull --platform "linux/${{ matrix.arch }}" ubuntu:22.04
+          docker run --rm --platform "linux/${{ matrix.arch }}" --network none --user 0 \
             -v "$STAGE/goliath-align:/opt/goliath-align:ro" \
             -v "$STAGE/probe.sh:/probe.sh:ro" \
             ubuntu:22.04 bash /probe.sh
 
-      - name: Publish GitHub Release asset
+      - name: Upload runtime artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: goliath-align-host-linux-${{ matrix.arch }}-jammy
+          path: ${{ runner.temp }}/goliath-align-host-linux-${{ matrix.arch }}-jammy.tar.gz
+
+  publish:
+    needs: host-runtime
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download runtime artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: goliath-align-host-linux-*-jammy
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+
+      - name: Publish GitHub Release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VER="${{ steps.pkg.outputs.version }}"
+          VER="${{ needs.host-runtime.outputs.version }}"
           TAG="v${VER}"
-          FILE="${{ runner.temp }}/goliath-align-host-linux-amd64-jammy.tar.gz"
+          shopt -s nullglob
+          FILES=("${{ runner.temp }}"/assets/goliath-align-host-linux-*-jammy.tar.gz)
+          test "${#FILES[@]}" -gt 0
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$FILE" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" --title "GoliathAlign ${VER}" --generate-notes "$FILE"
+            gh release create "$TAG" --title "GoliathAlign ${VER}" --generate-notes "${FILES[@]}"
           fi
