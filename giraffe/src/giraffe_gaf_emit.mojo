@@ -291,11 +291,11 @@ def close_emit(fh: PythonObject) raises:
         var einval_s = "[Errno " + String(Int(py=errno_mod.EINVAL)) + "]"
         var erofs_s = "[Errno " + String(Int(py=errno_mod.EROFS)) + "]"
         var enotsup_s = "[Errno " + String(Int(py=errno_mod.EOPNOTSUPP)) + "]"
-        if (
-            einval_s not in msg
-            and erofs_s not in msg
-            and enotsup_s not in msg
-        ):
+        # Mojo 1.3: use `substr in msg` (not `find(...) < 0`) for errno sniffing.
+        var benign_fsync = (
+            einval_s in msg or erofs_s in msg or enotsup_s in msg
+        )
+        if not benign_fsync:
             raise AlignIoError("fsync", out_path, msg).to_error()
     _ = os_mod.close(fd)
     fh["fd"] = -1
