@@ -4,6 +4,8 @@ from std.collections import List
 
 from giraffe_hit import AlignmentHit
 from giraffe_pack import DensePack, reverse_complement_dna
+from string_optional import optional_find
+
 
 def _upper_dna(seq: String) raises -> String:
     var out = String("")
@@ -24,19 +26,6 @@ def _upper_dna(seq: String) raises -> String:
         i += 1
     return out^
 
-
-
-def _find_substr(hay: String, needle: String) raises -> Int:
-    var n = needle.byte_length()
-    var m = hay.byte_length()
-    if n == 0 or n > m:
-        return -1
-    var i = 0
-    while i <= m - n:
-        if String(hay[byte = i : i + n]) == needle:
-            return i
-        i += 1
-    return -1
 
 
 def _gapless_one(
@@ -129,21 +118,22 @@ def _gapless_one(
         )
 
     var cand = ref_seq
-    var pos = _find_substr(q, cand)
-    if pos < 0:
+    var pos_hit = optional_find(q, cand)
+    if pos_hit is None:
         cand = reverse_complement_dna(ref_seq)
-        pos = _find_substr(q, cand)
-    if pos >= 0 and cand.byte_length() >= 21:
-        var mq2 = 20
-        if cand.byte_length() >= 29:
-            mq2 = 40
-        return AlignmentHit(
-            "",
-            ">" + String(node_id),
-            q.byte_length(),
-            mq2,
-            "cs:Z::" + String(cand.byte_length()),
-        )
+        pos_hit = optional_find(q, cand)
+    if case .some(_) = pos_hit:
+        if cand.byte_length() >= 21:
+            var mq2 = 20
+            if cand.byte_length() >= 29:
+                mq2 = 40
+            return AlignmentHit(
+                "",
+                ">" + String(node_id),
+                q.byte_length(),
+                mq2,
+                "cs:Z::" + String(cand.byte_length()),
+            )
 
     if ref_seq.byte_length() < q.byte_length():
         var neighbors = List[Int]()

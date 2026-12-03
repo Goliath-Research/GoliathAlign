@@ -5,6 +5,7 @@ from std.python import Python
 
 from linear_index import LinearIndex
 from linear_seed import seed_hits
+from string_optional import optional_find
 from utility import reverse_complement
 
 
@@ -46,20 +47,6 @@ struct LinearHit(Copyable, Movable):
         self.rnext = rnext
         self.pnext = pnext
         self.tlen = tlen
-
-
-def _find_substr(hay: String, needle: String) raises -> Int:
-    """Return 0-based start of needle in hay, or -1."""
-    var n = needle.byte_length()
-    var m = hay.byte_length()
-    if n == 0 or n > m:
-        return -1
-    var i = 0
-    while i <= m - n:
-        if String(hay[byte = i : i + n]) == needle:
-            return i
-        i += 1
-    return -1
 
 
 def _vote_and_verify(
@@ -230,15 +217,13 @@ def extend_read_with_seeds(
     var total = index.total_bases()
     if total > 0 and total <= 2_000_000:
         for c in index.contigs:
-            var off = _find_substr(c.seq, seq)
-            if off >= 0:
+            if case .some(off) = optional_find(c.seq, seq):
                 return LinearHit(
                     name, 0, c.name, off + 1, 60, String(qlen) + "M", seq, "*"
                 )
         var rc = reverse_complement(seq)
         for c in index.contigs:
-            var off2 = _find_substr(c.seq, rc)
-            if off2 >= 0:
+            if case .some(off2) = optional_find(c.seq, rc):
                 return LinearHit(
                     name, 16, c.name, off2 + 1, 60, String(qlen) + "M", seq, "*"
                 )
