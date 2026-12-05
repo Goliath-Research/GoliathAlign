@@ -11,7 +11,7 @@
 # Locate default = binary search on sorted keys. Optional interpolation search
 # via METHYLGRAPHER_LINEAR_LOCATE_ALGO=interp (keys are numeric 2-bit codes).
 
-from std.collections import Dict, List
+from std.collections import List, Set
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
@@ -171,12 +171,12 @@ def _write_sam_header(fh: PythonObject, index: LinearIndex) raises:
     # Unsorted here; orchestrator samtools sort → coordinate (GATK requires it).
     fh.write("@HD\tVN:1.6\tSO:unsorted\n")
     var n = index.contig_count()
-    var seen = Dict[String, Int]()
+    var seen = Set[String]()
     var ci = 0
     while ci < n:
         var canon = _canonical_contig(index.contig_name(ci))
         if canon not in seen:
-            seen[canon] = 1
+            seen.add(canon)
             fh.write(
                 "@SQ\tSN:"
                 + canon

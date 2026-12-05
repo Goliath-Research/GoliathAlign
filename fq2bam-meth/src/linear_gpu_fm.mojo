@@ -6,7 +6,7 @@
 # parity until Clara gates pass.
 
 from max.algorithm import parallelize
-from std.collections import Dict, List
+from std.collections import Dict, List, Set
 from std.memory import Pointer, unsafe_memcpy
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
@@ -40,12 +40,12 @@ from utility import open_text_write, reverse_complement
 
 def _write_sam_header_fm(fh: PythonObject, index: FmIndex) raises:
     fh.write("@HD\tVN:1.6\tSO:unsorted\n")
-    var seen = Dict[String, Int]()
+    var seen = Set[String]()
     var ci = 0
     while ci < index.contig_count():
         var canon = _canonical_contig(index.contig_name(ci))
         if canon not in seen:
-            seen[canon] = 1
+            seen.add(canon)
             fh.write(
                 "@SQ\tSN:"
                 + canon
@@ -96,16 +96,14 @@ def _open_bam_writer(
     var bam_mod = Python.import_module("bam_emit")
     var sq_names = Python.list()
     var sq_lens = Python.list()
-    var seen = Dict[String, Int]()
-    var n_sq = 0
+    var seen = Set[String]()
     var ci = 0
     while ci < index.contig_count():
         var canon = _canonical_contig(index.contig_name(ci))
         if canon not in seen:
-            seen[canon] = n_sq
+            seen.add(canon)
             sq_names.append(canon)
             sq_lens.append(index.contig_length(ci))
-            n_sq += 1
         ci += 1
     var rg = _env_str("METHYLGRAPHER_RG_ID", "mojo1")
     var sm = _env_str("METHYLGRAPHER_RG_SM", "sample")

@@ -11,7 +11,7 @@
 # step for exact output parity. See MIGRATION_LOG.md.
 
 from max.algorithm import parallelize
-from std.collections import Dict, List
+from std.collections import Dict, List, Set
 from std.python import Python, PythonObject
 from std.sys import exit
 
@@ -157,14 +157,14 @@ def _sorted_unique_mcalls(calls: List[MethylCall]) raises -> List[MethylCall]:
     Pure Mojo (insertion sort on string keys) so this is safe to call from
     `parallelize` workers — must not touch the Python interpreter off-thread.
     """
-    var seen = Dict[String, Bool]()
+    var seen = Set[String]()
     var keys = List[String]()
     var by_key = Dict[String, MethylCall]()
     for c in calls:
         var k = c.sort_key()
         if k in seen:
             continue
-        seen[k] = True
+        seen.add(k)
         keys.append(k)
         by_key[k] = c.copy()
 
@@ -461,13 +461,13 @@ def _python_alignment_to_parsed(aln: PythonObject) raises -> ParsedAlignment:
 
 
 def _collect_segment_ids(alignments: List[ParsedAlignment]) -> List[String]:
-    var seen = Dict[String, Bool]()
+    var seen = Set[String]()
     var out = List[String]()
     for aln in alignments:
         for seg in aln.path.segments:
             if seg in seen:
                 continue
-            seen[seg] = True
+            seen.add(seg)
             out.append(seg)
     return out^
 

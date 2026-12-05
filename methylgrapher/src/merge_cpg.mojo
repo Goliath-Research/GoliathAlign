@@ -1,7 +1,7 @@
 # src/merge_cpg.mojo
 # Native Mojo port of engine.utility.merge_graph_cytosines / MergeCpG CLI.
 
-from std.collections import Dict, List
+from std.collections import Dict, List, Set
 from std.python import Python
 
 from utility import get_kv_value, open_text_read, open_text_write
@@ -50,8 +50,8 @@ def _load_graph_methyl_cg(cytosine_fp: String) raises -> Dict[String, CpgCounts]
     return res^
 
 
-def _load_false_positive_cytosines(genotype_fp: String) raises -> Dict[String, Bool]:
-    var false_pos = Dict[String, Bool]()
+def _load_false_positive_cytosines(genotype_fp: String) raises -> Set[String]:
+    var false_pos = Set[String]()
     var os_mod = Python.import_module("os")
     if not Bool(os_mod.path.exists(genotype_fp)):
         return false_pos^
@@ -66,7 +66,7 @@ def _load_false_positive_cytosines(genotype_fp: String) raises -> Dict[String, B
         var parts = line.split("\t")
         if len(parts) < 2:
             continue
-        false_pos[String(parts[0]) + "\t" + String(parts[1])] = True
+        false_pos.add(String(parts[0]) + "\t" + String(parts[1]))
     fh.close()
     return false_pos^
 
