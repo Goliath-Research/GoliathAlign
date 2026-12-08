@@ -22,12 +22,13 @@ MOJO_I=(
   -I gpu-common/src
   -I fq2bam-meth/src
   -I giraffe/src
+  -I longread/src
   -I methylgrapher/src
   -I numeric/src
 )
 
 # Python: engine package under methylgrapher/; scripts for legacy helpers.
-export PYTHONPATH="${REPO_ROOT}/methylgrapher:${REPO_ROOT}/giraffe/scripts:${REPO_ROOT}/giraffe/python:${REPO_ROOT}/fq2bam-meth/python:${REPO_ROOT}/gpu-common/python${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${REPO_ROOT}/methylgrapher:${REPO_ROOT}/giraffe/scripts:${REPO_ROOT}/giraffe/python:${REPO_ROOT}/fq2bam-meth/python:${REPO_ROOT}/longread/python:${REPO_ROOT}/gpu-common/python${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ "${METHYLGRAPHER_ENGINE:-}" == "mojo" ]]; then
     # Mojo 1.2+ eagerly emits reachable GPU kernels, so compilation must target

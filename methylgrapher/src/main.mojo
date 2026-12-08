@@ -63,6 +63,8 @@ def help_text() -> String:
         "    Align\n"
         "    MojoGiraffe\n"
         "    MojoFq2bamMeth\n"
+        "    MojoLongReadAlign\n"
+        "    MojoMotifProfile\n"
         "    MethylCall\n"
         "    ConversionRate\n"
         "    MergeCpG\n"
@@ -99,11 +101,21 @@ def help_text() -> String:
         "    QC linear SAM (no host Python packer): add -out_sam <path>\n"
         "        -segment_offsets <grch38_offsets_dir>\n"
         "\n"
-        "MojoFq2bamMeth (native Mojo linear map → BAM; portable device):\n"
-        "    methylGrapher MojoFq2bamMeth -fq1 <fastq> -fq2 <fastq> -ref <fa>\n"
-        "        -out_bam <bam> -out_qc_dir <dir> -sample_id <id>\n"
-        "        [-t <threads>] [-device auto|cpu|nvidia|amd] [-work_dir <dir>]\n"
-        "        [-k <kmer>]  (default: 15 / METHYLGRAPHER_LINEAR_K)\n"
+        "    MojoFq2bamMeth (native Mojo linear map → BAM; portable device):\n"
+        "        methylGrapher MojoFq2bamMeth -fq1 <fastq> -fq2 <fastq> -ref <fa>\n"
+        "            -out_bam <bam> -out_qc_dir <dir> -sample_id <id>\n"
+        "            [-t <threads>] [-device auto|cpu|nvidia|amd] [-work_dir <dir>]\n"
+        "            [-k <kmer>]  (default: 15 / METHYLGRAPHER_LINEAR_K)\n"
+        "\n"
+        "    MojoLongReadAlign (native linear long-read aligner preserving MM/ML):\n"
+        "        methylGrapher MojoLongReadAlign (-in_bam <uBAM> | -fq <fastq>) -ref <fa>\n"
+        "            -out_bam <bam> [-out_qc_dir <dir>] [-sample_id <id>]\n"
+        "            [-device auto|cpu|nvidia|amd] [-t <threads>] [-k <kmer>] [-w <win>]\n"
+        "\n"
+        "    MojoMotifProfile (bacterial IUPAC RM-motif discovery & scoring -> motifs.h5):\n"
+        "        methylGrapher MojoMotifProfile -sample_dir <dir> -ref <fa> -sample_id <id>\n"
+        "            [-out_dir <dir>] [-contexts m6A,m4C,5mC] [-known_motifs <tsv>]\n"
+        "            [-device auto|cpu|nvidia|amd]\n"
         "\n"
         "MethylCall:\n"
         "    methylGrapher MethylCall -work_dir <dir> -index_prefix <prefix>\n"
@@ -220,6 +232,8 @@ def main() raises:
     valid_commands.append("align")
     valid_commands.append("mojogiraffe")
     valid_commands.append("mojofq2bammeth")
+    valid_commands.append("mojolongreadalign")
+    valid_commands.append("mojomotifprofile")
     valid_commands.append("methylcall")
     valid_commands.append("conversionrate")
     valid_commands.append("mergecpg")
@@ -290,6 +304,36 @@ def main() raises:
             py_args.append(args[i])
             i += 1
         exit(Int(py=fq.main(py_args)))
+
+    if command == "mojolongreadalign":
+        var os_lr = Python.import_module("os")
+        var sys_lr = Python.import_module("sys")
+        var root_lr = String(os_lr.getcwd())
+        sys_lr.path.insert(0, root_lr + "/methylgrapher")
+        sys_lr.path.insert(0, root_lr + "/longread/python")
+        sys_lr.path.insert(0, root_lr)
+        var lr = Python.import_module("engine.longread_align")
+        var py_args_lr = Python.list()
+        var i_lr = 1
+        while i_lr < len(args):
+            py_args_lr.append(args[i_lr])
+            i_lr += 1
+        exit(Int(py=lr.main(py_args_lr)))
+
+    if command == "mojomotifprofile":
+        var os_mp = Python.import_module("os")
+        var sys_mp = Python.import_module("sys")
+        var root_mp = String(os_mp.getcwd())
+        sys_mp.path.insert(0, root_mp + "/methylgrapher")
+        sys_mp.path.insert(0, root_mp + "/longread/python")
+        sys_mp.path.insert(0, root_mp)
+        var mp = Python.import_module("engine.motif_profile")
+        var py_args_mp = Python.list()
+        var i_mp = 1
+        while i_mp < len(args):
+            py_args_mp.append(args[i_mp])
+            i_mp += 1
+        exit(Int(py=mp.main(py_args_mp)))
 
     # PrepareGenome / Main / MergeGAF stay on the Python engine.
     var rc = dispatch_to_engine(args)
