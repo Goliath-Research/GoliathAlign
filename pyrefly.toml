@@ -7,6 +7,8 @@ project-includes = [
   "fq2bam-meth/python",
   "fq2bam-meth/scripts",
   "fq2bam-meth/tests",
+  "longread/python",
+  "longread/tests",
   "giraffe/python",
   "giraffe/scripts",
   "giraffe/tests",
@@ -28,6 +30,7 @@ search-path = [
   "giraffe/python",
   "fq2bam-meth/python",
   "fq2bam-meth/scripts",
+  "longread/python",
   "gpu-common/python",
   "methylgrapher/scripts",
   "numeric/python",
@@ -38,4 +41,5 @@ python-version = "3.14"
 python-platform = "linux"
 
 # Optional GPU stack. Production Giraffe does not import CuPy.
-ignore-missing-imports = ["cupy", "cupy.*"]
+# Optional HDF5 motif output dependency (installed in GoliathOmics/extractor envs).
+ignore-missing-imports = ["cupy", "cupy.*", "h5py", "pysam", "numpy"]

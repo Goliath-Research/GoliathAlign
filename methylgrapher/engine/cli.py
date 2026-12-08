@@ -88,15 +88,25 @@ def main(argv=None):
         "mergegaf",
         "vg_check",
         "mojofq2bammeth",
+        "mojolongreadalign",
+        "mojomotifprofile",
     ]:
         print(f"Unknown command: {command}")
         return 1
 
-    # MojoFq2bamMeth uses argparse (-fq1 …); forward remaining argv unchanged.
+    # MojoFq2bamMeth / MojoLongReadAlign / MojoMotifProfile use argparse; forward argv unchanged.
     if command == "mojofq2bammeth":
         from . import fq2bam_meth
 
         return int(fq2bam_meth.main(args) or 0)
+    if command == "mojolongreadalign":
+        from . import longread_align
+
+        return int(longread_align.main(args) or 0)
+    if command == "mojomotifprofile":
+        from . import motif_profile
+
+        return int(motif_profile.main(args) or 0)
 
     kvargs = {}
     while len(args) > 0:

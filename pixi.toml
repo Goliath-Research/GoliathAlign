@@ -15,8 +15,10 @@ pytest = ">=9.1.1,<10"
 pyrefly = ">=1,<2"
 
 [tasks]
-run = "mojo -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src -I numeric/src methylgrapher/src/main.mojo"
-help = "mojo -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src -I numeric/src methylgrapher/src/main.mojo help"
+run = "mojo -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I longread/src -I methylgrapher/src -I numeric/src methylgrapher/src/main.mojo"
+help = "mojo -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I longread/src -I methylgrapher/src -I numeric/src methylgrapher/src/main.mojo help"
 numeric-probe = "mojo -I gpu-common/src -I numeric/src numeric/src/centroid_kernels.mojo"
+longread-probe = "mojo -I gpu-common/src -I longread/src longread/src/longread_align.mojo"
+motif-probe = "mojo -I gpu-common/src -I longread/src longread/src/motif_profile.mojo"
 test = "python -m pytest"
 typecheck = "pyrefly check"

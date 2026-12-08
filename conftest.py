@@ -11,6 +11,7 @@ for p in (
     ROOT / "giraffe" / "python",
     ROOT / "giraffe" / "scripts",
     ROOT / "fq2bam-meth" / "python",
+    ROOT / "longread" / "python",
     ROOT / "gpu-common" / "python",
     ROOT,
 ):

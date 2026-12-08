@@ -22,6 +22,7 @@ mkdir -p "$DEST"/{engine,src,scripts,tests/data,bin}
 cp -a "$REPO_ROOT"/gpu-common/src/. "$DEST/src/"
 cp -a "$REPO_ROOT"/fq2bam-meth/src/. "$DEST/src/"
 cp -a "$REPO_ROOT"/giraffe/src/. "$DEST/src/"
+cp -a "$REPO_ROOT"/longread/src/. "$DEST/src/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/methylgrapher/src/. "$DEST/src/"
 cp -a "$REPO_ROOT"/numeric/src/. "$DEST/src/" 2>/dev/null || true
 
@@ -30,6 +31,8 @@ cp -a "$REPO_ROOT"/methylgrapher/engine/. "$DEST/engine/"
 # Overwrite shims with real implementations for a self-contained flat tree
 cp -a "$REPO_ROOT"/gpu-common/python/gpu_mem.py "$DEST/engine/gpu_mem.py"
 cp -a "$REPO_ROOT"/fq2bam-meth/python/fq2bam_meth.py "$DEST/engine/fq2bam_meth.py"
+cp -a "$REPO_ROOT"/longread/python/longread_align.py "$DEST/engine/longread_align.py" 2>/dev/null || true
+cp -a "$REPO_ROOT"/longread/python/motif_profile.py "$DEST/engine/motif_profile.py" 2>/dev/null || true
 cp -a "$REPO_ROOT"/giraffe/python/. "$DEST/engine/"
 # Keep FASTQ open helper importable as top-level ``fastq_open`` and under engine/
 cp -a "$REPO_ROOT"/giraffe/python/fastq_open.py "$DEST/engine/fastq_open.py" 2>/dev/null || true
@@ -54,6 +57,7 @@ cp -a "$REPO_ROOT"/methylgrapher/scripts/. "$DEST/scripts/" 2>/dev/null || true
 # Tests + fixtures
 cp -a "$REPO_ROOT"/giraffe/tests/. "$DEST/tests/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/fq2bam-meth/tests/. "$DEST/tests/" 2>/dev/null || true
+cp -a "$REPO_ROOT"/longread/tests/. "$DEST/tests/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/gpu-common/tests/. "$DEST/tests/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/methylgrapher/tests/. "$DEST/tests/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/numeric/tests/. "$DEST/tests/" 2>/dev/null || true
