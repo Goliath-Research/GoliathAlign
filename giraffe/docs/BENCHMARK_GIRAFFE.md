@@ -13,9 +13,11 @@ Python [`engine/quartet_map.py`](../engine/quartet_map.py) is the **oracle** (pa
 **Oracle** (Python `quartet_map` — for A/B vs Mojo):
 
 ```bash
-python3 scripts/profile_giraffe_stages.py --device cpu \
-  --out /tmp/giraffe_stage_profile.json
+python3 scripts/profile_giraffe_stages.py --device cpu
 ```
+
+`--out` / `--gaf` default to a fresh private temp directory; the script prints
+the JSON path it wrote.
 
 **Production Mojo stream map** — set `METHYLGRAPHER_PROFILE_STAGES=1` and run
 `MojoGiraffe -gbz …`; stage lines print as `mojo_stream stages_s …`.

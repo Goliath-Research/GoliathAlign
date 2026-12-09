@@ -6,10 +6,10 @@ Usage:
     --gbz tests/data/giraffe_fixture/gbz_toy/toy.giraffe.gbz \\
     --fq1 tests/data/giraffe_fixture/R1.fastq \\
     --fq2 tests/data/giraffe_fixture/R2.fastq \\
-    --min tests/data/giraffe_fixture/gbz_toy/toy.shortread.withzip.min \\
-    --out /tmp/giraffe_stage_profile.json
+    --min tests/data/giraffe_fixture/gbz_toy/toy.shortread.withzip.min
 
 Emits STAGE_TIMER JSON (also written to --out) for docs/BENCHMARK_GIRAFFE.md.
+--out and --gaf default to a fresh private temp directory.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -40,9 +41,14 @@ def main() -> int:
     ap.add_argument("--dist", default=str(fix / "gbz_toy/toy.dist"))
     ap.add_argument("--zipcodes", default="")
     ap.add_argument("--device", default=os.environ.get("METHYLGRAPHER_GIRAFFE_DEVICE", "cpu"))
-    ap.add_argument("--out", default="/tmp/giraffe_stage_profile.json")
-    ap.add_argument("--gaf", default="/tmp/giraffe_stage_profile.gaf")
+    ap.add_argument("--out", default="")
+    ap.add_argument("--gaf", default="")
     args = ap.parse_args()
+    if not args.out or not args.gaf:
+        # Fixed names under the shared temp dir can be pre-planted as symlinks.
+        work = Path(tempfile.mkdtemp(prefix="giraffe_stage_profile."))
+        args.out = args.out or str(work / "giraffe_stage_profile.json")
+        args.gaf = args.gaf or str(work / "giraffe_stage_profile.gaf")
 
     sys.path.insert(0, str(root / "methylgrapher"))
     sys.path.insert(0, str(root))
