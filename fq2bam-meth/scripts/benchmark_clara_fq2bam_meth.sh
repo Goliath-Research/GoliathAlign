@@ -7,7 +7,8 @@
 # Usage:
 #   scripts/benchmark_clara_fq2bam_meth.sh [R1] [R2] [REF] [DEVICE]
 #
-# Outputs JSON summary under OUT_DIR (default /tmp/clara_fq2bam_bench).
+# Outputs JSON summary in a new private directory created with mktemp under
+# OUT_DIR (default $TMPDIR or /tmp); the path is printed at the end.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -19,10 +20,32 @@ R1="${1:-$FIX/R1.fastq}"
 R2="${2:-$FIX/R2.fastq}"
 REF="${3:-$FIX/ref.fa}"
 DEVICE="${4:-auto}"
-OUT_DIR="${OUT_DIR:-/tmp/clara_fq2bam_bench}"
 K="${METHYLGRAPHER_LINEAR_K:-8}"
 THREADS="${THREADS:-8}"
-mkdir -p "$OUT_DIR"
+
+# Every directory from / down to the parent must be owned by the operator or
+# root and, if others can write it, sticky; otherwise another user could swap
+# the run directory for one they control.
+make_private_run_dir() {
+  local base="$1" prefix="$2" dir uid mode me
+  me="$(id -u)" || return 1
+  mkdir -p -- "$base" || return 1
+  base="$(readlink -f -- "$base")" || return 1
+  dir="$base"
+  while :; do
+    read -r uid mode < <(stat -c '%u %a' -- "$dir") || return 1
+    if [[ "$uid" != "$me" && "$uid" != 0 ]] ||
+      { (( 8#$mode & 8#022 )) && ! (( 8#$mode & 8#1000 )); }; then
+      echo "refusing unsafe output parent $dir (uid $uid, mode $mode)" >&2
+      return 1
+    fi
+    [[ "$dir" == / ]] && break
+    dir="$(dirname -- "$dir")"
+  done
+  mktemp -d -p "$base" "$prefix.XXXXXX"
+}
+
+OUT_DIR="$(make_private_run_dir "${OUT_DIR:-${TMPDIR:-/tmp}}" clara_fq2bam_bench)"
 
 SUMMARY="$OUT_DIR/summary.json"
 : >"$OUT_DIR/clara.time.txt"
