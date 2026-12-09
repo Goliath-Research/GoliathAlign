@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "goliathalign",
   "name": "GoliathAlign",
-  "tagline": "Standalone multi-platform bisulfite alignment, in the style of Clara Parabricks fq2bam_meth and bwa-meth.",
-  "description": "GoliathAlign maps whole-genome bisulfite reads on Linux x86-64 and ARM64, on CPU, NVIDIA CUDA, or AMD HIP. The linear aligner, `MojoFq2bamMeth`, follows the directional C→T / G→A method used by bwa-meth and by NVIDIA Clara Parabricks `fq2bam_meth`, and writes a coordinate-sorted BAM plus QC JSON. The same install aligns reads to converted genome graphs and calls methylation from the resulting GAF. Install a checkout with pixi, or unpack the Ubuntu 22.04 host runtime published as release `0.1.0-jammy`.",
+  "tagline": "Standalone multi-platform sequence aligner in Mojo for bisulfite, pangenome, and Nanopore long-read methylomes across CPU, NVIDIA, and AMD hardware.",
+  "description": "GoliathAlign maps whole-genome bisulfite reads, converted pangenome graphs, and Nanopore long-read bacterial methylomes (`MojoLongReadAlign` and `MojoMotifProfile`) from a single MIT-licensed Mojo toolkit. It runs across Linux x86-64, Linux ARM64, and macOS Apple Silicon on CPU, NVIDIA CUDA, and AMD ROCm/HIP via Mojo `DeviceContext`, deploying portably across major clouds (AWS, Azure, GCP, OCI, RunPod) and on-premises HPC without single-vendor hardware lock-in. Install a checkout with pixi, or unpack the Ubuntu 22.04 host runtime published as release `0.1.0-jammy`.",
   "category": "component",
   "features": [
     {
@@ -11,8 +11,8 @@
       "description": "MojoFq2bamMeth converts read 1 C→T and read 2 G→A, maps them with an FM-index on a bwa-meth dual-strand reference (k-mer and BWA-MEM engines are selectable), and writes a duplicate-marked BAM, a BAI, and a Parabricks-shaped QC JSON."
     },
     {
-      "title": "CPU, NVIDIA, and AMD",
-      "description": "Device selection accepts auto, cpu, nvidia (nvidia:sm_90, CUDA), and amd (amdgpu:gfx942 or METHYLGRAPHER_AMDGPU_ARCH, HIP) through Mojo DeviceContext. Pixi solves linux-64 and linux-aarch64."
+      "title": "Multi-platform hardware & major cloud portability",
+      "description": "Runs on Linux x86-64, Linux ARM64, and macOS Apple Silicon across CPU, NVIDIA CUDA (sm_90), and AMD ROCm/HIP (gfx942 or configurable METHYLGRAPHER_AMDGPU_ARCH) through Mojo DeviceContext—deploying cleanly across AWS, Azure, GCP, OCI, RunPod, and on-premises clusters with continuous hardware expansion."
     },
     {
       "title": "Graph alignment and methylation calls",
@@ -21,6 +21,10 @@
     {
       "title": "Pixi checkout and jammy runtime",
       "description": "pixi install provides the Mojo toolchain. Release 0.1.0-jammy is goliath-align-host-linux-amd64-jammy.tar.gz, an Ubuntu 22.04 amd64 tree with bin/methylGrapher and a bundled mojo."
+    },
+    {
+      "title": "Nanopore long-read alignment & bacterial motif profiling",
+      "description": "Includes MIT-licensed MojoLongReadAlign and MojoMotifProfile for Nanopore long-read alignment and bacterial methylome motif discovery alongside linear WGBS (MojoFq2bamMeth) and pangenome graph alignment (MojoGiraffe)."
     }
   ],
   "links": {
