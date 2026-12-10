@@ -651,19 +651,31 @@ def run_mojo_linear_map(
             handle.flush()
             print(line, end="", flush=True)
         rc = proc.wait()
-        view_err_txt = ""
         if view_proc is not None:
-            vrc = view_proc.wait()
-            if view_err is not None:
+            if rc != 0 and view_proc.poll() is None:
+                view_proc.terminate()
                 try:
-                    view_err.close()
-                except Exception:
-                    pass
-            if vrc != 0:
-                handle.write(f"samtools view -u failed rc={vrc}\n")
-                raise RuntimeError(
-                    f"samtools view -u failed (exit {vrc}); see {log}"
-                )
+                    view_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    view_proc.kill()
+                    view_proc.wait()
+                if view_err is not None:
+                    try:
+                        view_err.close()
+                    except Exception:
+                        pass
+            else:
+                vrc = view_proc.wait()
+                if view_err is not None:
+                    try:
+                        view_err.close()
+                    except Exception:
+                        pass
+                if vrc != 0 and rc == 0:
+                    handle.write(f"samtools view -u failed rc={vrc}\n")
+                    raise RuntimeError(
+                        f"samtools view -u failed (exit {vrc}); see {log}"
+                    )
         if fifo is not None:
             try:
                 fifo.unlink()

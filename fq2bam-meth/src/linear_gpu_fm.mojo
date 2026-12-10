@@ -2271,16 +2271,9 @@ def map_fastq_fm_gpu(
         var t_emit = time_mod.perf_counter() * 0
         var t_fastq = time_mod.perf_counter() * 0
         comptime BLOCK = 256
-        var k_pack = ctx.compile_function[pack_bases_kernel]()
-        var k_seed = ctx.compile_function[fm_seed_extend_kernel]()
-        var k_rescue = ctx.compile_function[fm_mate_rescue_kernel]()
-
         def _fm_fire_batch(
             ctx: DeviceContext,
             st: DeviceStream,
-            k_pack: DeviceFunction,
-            k_seed: DeviceFunction,
-            k_rescue: DeviceFunction,
             mut host_bases: HostBuffer[DType.uint8],
             mut host_lens: HostBuffer[DType.uint32],
             mut host_rid: HostBuffer[DType.int32],
@@ -2333,16 +2326,14 @@ def map_fastq_fm_gpu(
             ctx.enqueue_copy(src_buf=host_lens, dst_buf=dev_lens)
             var grid_b = (n_bases + 256 - 1) // 256
             var grid_r = (n_seq + 256 - 1) // 256
-            st.enqueue_function(
-                k_pack,
+            ctx.enqueue_function[pack_bases_kernel](
                 dev_bases.unsafe_ptr(),
                 dev_codes.unsafe_ptr(),
                 Int64(n_bases),
                 grid_dim=grid_b,
                 block_dim=256,
             )
-            st.enqueue_function(
-                k_seed,
+            ctx.enqueue_function[fm_seed_extend_kernel](
                 index_bwt.unsafe_ptr(),
                 index_sa.unsafe_ptr(),
                 index_pac.unsafe_ptr(),
@@ -2382,8 +2373,7 @@ def map_fastq_fm_gpu(
             if paired and rescue_win > 0:
                 var n_pairs = n_seq // 2
                 var grid_p = (n_pairs + 256 - 1) // 256
-                st.enqueue_function(
-                    k_rescue,
+                ctx.enqueue_function[fm_mate_rescue_kernel](
                     index_pac.unsafe_ptr(),
                     index_coff.unsafe_ptr(),
                     index_clen.unsafe_ptr(),
@@ -2516,9 +2506,6 @@ def map_fastq_fm_gpu(
                     _fm_fire_batch(
                         ctx,
                         gpu_st,
-                        k_pack,
-                        k_seed,
-                        k_rescue,
                         host_bases,
                         host_lens,
                         host_rid,
@@ -2571,9 +2558,6 @@ def map_fastq_fm_gpu(
                     _fm_fire_batch(
                         ctx,
                         gpu_st,
-                        k_pack,
-                        k_seed,
-                        k_rescue,
                         host_bases1,
                         host_lens1,
                         host_rid1,
@@ -2902,9 +2886,6 @@ def map_fastq_fm_gpu(
                     _fm_fire_batch(
                         ctx,
                         gpu_st,
-                        k_pack,
-                        k_seed,
-                        k_rescue,
                         host_bases,
                         host_lens,
                         host_rid,
@@ -2957,9 +2938,6 @@ def map_fastq_fm_gpu(
                     _fm_fire_batch(
                         ctx,
                         gpu_st,
-                        k_pack,
-                        k_seed,
-                        k_rescue,
                         host_bases1,
                         host_lens1,
                         host_rid1,

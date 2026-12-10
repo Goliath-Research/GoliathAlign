@@ -534,7 +534,8 @@ struct LinearIndex(Copyable, Movable):
     ) raises -> SeedVote:
         """Majority-vote alignment start from rare k-mers.
 
-        Seed list index i is query offset i (GPU decode order).
+        ``seed_kmers`` is stride-1 (index ``i`` is query offset ``i``); sample
+        every ``stride`` bases.
         """
         var out = SeedVote(-1, 0, 0)
         if len(seed_kmers) == 0:
@@ -543,11 +544,16 @@ struct LinearIndex(Copyable, Movable):
         if step < 1:
             step = 1
         var max_o = self.max_occ()
+        var os_mod = Python.import_module("os")
+        var vote_o = Int(
+            String(os_mod.environ.get("METHYLGRAPHER_LINEAR_VOTE_OCC", "256"))
+        )
+        if vote_o < 1 or vote_o > max_o:
+            vote_o = max_o
         var counts = Dict[Int, Int]()
-        # Seeds are already strided at extract (index i → query offset i*stride).
         var si = 0
         while si < len(seed_kmers):
-            var q_off = si * step
+            var q_off = si
             var mer = seed_kmers[si]
             var key = _encode_kmer_u64(mer, self.k)
             var idx = self._dense_find_key(key)
@@ -555,7 +561,7 @@ struct LinearIndex(Copyable, Movable):
                 var start = Int(_u64_le(self.offsets_addr, idx))
                 var end = Int(_u64_le(self.offsets_addr, idx + 1))
                 var occ = end - start
-                if occ > 0 and occ <= max_o:
+                if occ > 0 and occ <= vote_o:
                     var i = start
                     while i < end:
                         var cid = Int(_u32_le(self.postings_addr, i * 2))
@@ -574,7 +580,7 @@ struct LinearIndex(Copyable, Movable):
                                 out.cid = cid
                                 out.start = start0
                         i += 1
-            si += 1
+            si += step
         return out^
 
     def lookup_kmer(self, mer: String) raises -> List[String]:

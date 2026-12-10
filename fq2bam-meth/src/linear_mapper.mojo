@@ -32,6 +32,17 @@ struct FastqRead(Copyable, Movable):
         self.qual = qual
 
 
+def _rev_str(s: String) -> String:
+    if s == "*" or s.byte_length() == 0:
+        return s
+    var out = String("")
+    var i = s.byte_length() - 1
+    while i >= 0:
+        out += String(s[byte = i : i + 1])
+        i -= 1
+    return out^
+
+
 def _strip_nl(mut s: String):
     while s.byte_length() > 0:
         var last = String(s[byte = s.byte_length() - 1 : s.byte_length()])
@@ -265,7 +276,10 @@ def map_fastq_to_sam(
             var a = batch1[j].copy()
             var seeds_a = seed_batch[j].copy()
             var h1 = extend_read_with_seeds(index, a.name, a.seq, seeds_a)
-            h1.qual = a.qual
+            if (h1.flag & 16) != 0:
+                h1.qual = _rev_str(a.qual)
+            else:
+                h1.qual = a.qual
             if not paired:
                 if h1.contig != "*":
                     n_mapped += 1
@@ -276,7 +290,10 @@ def map_fastq_to_sam(
                 var seed_idx = len(batch1) + j
                 var seeds_b = seed_batch[seed_idx].copy()
                 var h2 = extend_read_with_seeds(index, b.name, b.seq, seeds_b)
-                h2.qual = b.qual
+                if (h2.flag & 16) != 0:
+                    h2.qual = _rev_str(b.qual)
+                else:
+                    h2.qual = b.qual
                 var paired_hits = pair_hits(h1, h2)
                 var p1 = paired_hits.r1.copy()
                 var p2 = paired_hits.r2.copy()
