@@ -12,7 +12,13 @@ from std.python import Python, PythonObject
 from std.sys import argv as sys_argv, exit
 
 from align_errors import AlignIoError, parse_positive_int_config
-from linear_extend import extend_read, extend_read_with_seeds, hit_to_sam_line, pair_hits
+from linear_extend import (
+    extend_read,
+    extend_read_with_seeds,
+    hit_to_sam_line,
+    pair_hits,
+    rescue_mate_dense,
+)
 from linear_gpu_fm import map_fastq_fm_gpu
 from linear_gpu_kernels import seed_kmers_portable
 from linear_gpu_locate import map_fastq_dense_gpu_locate
@@ -290,6 +296,19 @@ def map_fastq_to_sam(
                 var seed_idx = len(batch1) + j
                 var seeds_b = seed_batch[seed_idx].copy()
                 var h2 = extend_read_with_seeds(index, b.name, b.seq, seeds_b)
+                if index.dense:
+                    if h1.contig != "*" and h2.contig == "*":
+                        h2 = rescue_mate_dense(
+                            index, b.name, b.seq, h1.contig, h1.pos, h1.flag
+                        )
+                    elif h2.contig != "*" and h1.contig == "*":
+                        h1 = rescue_mate_dense(
+                            index, a.name, a.seq, h2.contig, h2.pos, h2.flag
+                        )
+                        if (h1.flag & 16) != 0:
+                            h1.qual = _rev_str(a.qual)
+                        else:
+                            h1.qual = a.qual
                 if (h2.flag & 16) != 0:
                     h2.qual = _rev_str(b.qual)
                 else:

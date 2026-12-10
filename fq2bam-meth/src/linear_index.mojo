@@ -531,6 +531,7 @@ struct LinearIndex(Copyable, Movable):
         self,
         seed_kmers: List[String],
         stride: Int,
+        occ_cap_override: Int = 0,
     ) raises -> SeedVote:
         """Majority-vote alignment start from rare k-mers.
 
@@ -544,12 +545,17 @@ struct LinearIndex(Copyable, Movable):
         if step < 1:
             step = 1
         var max_o = self.max_occ()
-        var os_mod = Python.import_module("os")
-        var vote_o = Int(
-            String(os_mod.environ.get("METHYLGRAPHER_LINEAR_VOTE_OCC", "256"))
-        )
-        if vote_o < 1 or vote_o > max_o:
-            vote_o = max_o
+        var vote_o = max_o
+        if occ_cap_override > 0:
+            if occ_cap_override < max_o:
+                vote_o = occ_cap_override
+        else:
+            var os_mod = Python.import_module("os")
+            vote_o = Int(
+                String(os_mod.environ.get("METHYLGRAPHER_LINEAR_VOTE_OCC", "256"))
+            )
+            if vote_o < 1 or vote_o > max_o:
+                vote_o = max_o
         var counts = Dict[Int, Int]()
         var si = 0
         while si < len(seed_kmers):
