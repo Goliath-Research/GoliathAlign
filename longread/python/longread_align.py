@@ -482,7 +482,7 @@ def align_one_read(
         mapq = 60
     else:
         ratio = (best.score - second_score) / max(1, best.score)
-        mapq = max(1, min(60, int(round(60.0 * ratio))))
+        mapq = max(1, min(60, round(60.0 * ratio)))
 
     tags = list(base_tags) + [f"NM:i:{nm}", f"AS:i:{matches}"]
     return AlignedRecord(
@@ -615,14 +615,14 @@ def align_reads_native(
         if in_bam is not None:
             cmd = (
                 f'samtools fastq -T "*" "{in_bam}" | '
-                f'minimap2 -t {int(threads)} -ax map-ont -y "{ref_path}" - | '
-                f'samtools sort -@ {int(threads)} -o "{out_bam}" - && '
+                f'minimap2 -t {threads} -ax map-ont -y "{ref_path}" - | '
+                f'samtools sort -@ {threads} -o "{out_bam}" - && '
                 f'samtools index "{out_bam}"'
             )
         else:
             cmd = (
-                f'minimap2 -t {int(threads)} -ax map-ont -y "{ref_path}" "{fq}" | '
-                f'samtools sort -@ {int(threads)} -o "{out_bam}" - && '
+                f'minimap2 -t {threads} -ax map-ont -y "{ref_path}" "{fq}" | '
+                f'samtools sort -@ {threads} -o "{out_bam}" - && '
                 f'samtools index "{out_bam}"'
             )
         subprocess.run(["bash", "-lc", cmd], check=True)

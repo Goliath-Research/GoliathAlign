@@ -599,7 +599,7 @@ def profile_sample_motifs(
             fh.attrs["source"] = "goliath_align_motif_profile"
             fh.attrs["kind"] = "motifs"
             fh.attrs["n_features"] = len(sorted_features)
-            fh.attrs["sample_id"] = str(sample_id)
+            fh.attrs["sample_id"] = sample_id
         h5_written = str(h5_out)
 
     summary_out = dest_dir / f"{sample_id}.motifs_summary.json"
