@@ -79,3 +79,52 @@ def test_compare_uses_align_path_layout(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert report["pass"] is True
     assert report["abs_delta_mapped_rate"] == pytest.approx(0.01)
+
+
+def test_canonicalize_bwameth_idxstats_and_spearman(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load()
+    folded = mod._canonicalize_bwameth_idxstats(
+        {"fchr21": 1727, "rchr21": 1871, "fchr22": 2107, "rchr22": 2248}
+    )
+    assert folded == {"chr21": 3598, "chr22": 4355}
+
+    sample_id = "s_bw"
+    clara_dir = tmp_path / "align.linear.parabricks"
+    mojo_dir = tmp_path / "align.linear.mojo"
+    clara_dir.mkdir()
+    mojo_dir.mkdir()
+    (clara_dir / f"{sample_id}.bam").write_bytes(b"fake")
+    (mojo_dir / f"{sample_id}.bam").write_bytes(b"fake")
+
+    monkeypatch.setattr(
+        mod,
+        "_run_flagstat",
+        lambda _bam: {
+            "total": 7952,
+            "mapped": 7900,
+            "primary_mapped": 7900,
+            "mapped_rate": 7900 / 7952,
+            "primary_mapped_rate": 7900 / 7952,
+            "raw": "",
+        },
+    )
+    monkeypatch.setattr(
+        mod,
+        "_idxstats_counts",
+        lambda bam: (
+            {"fchr21": 1727, "rchr21": 1871, "fchr22": 2107, "rchr22": 2248}
+            if "parabricks" in str(bam)
+            else {"chr21": 3282, "chr22": 4136}
+        ),
+    )
+    report = mod.compare(
+        sample_dir=tmp_path,
+        sample_id=sample_id,
+        max_delta=0.02,
+        min_idxstats_spearman=0.95,
+    )
+    assert report["idxstats_spearman"] == pytest.approx(1.0)
+    assert report["pass"] is True
+

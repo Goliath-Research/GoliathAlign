@@ -241,3 +241,32 @@ def test_ensure_dense_pack_respects_build_disable(
     cache = tmp_path / "missing.mojo_linear_k8"
     with pytest.raises(RuntimeError, match="missing"):
         ensure_dense_pack(c2t_fasta=c2t, cache_dir=cache, k=8)
+
+
+def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
+    from engine.fq2bam_meth import _mojo_target_accelerator_args
+
+    monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "gfx1150")
+    assert _mojo_target_accelerator_args("amd") == ["--target-accelerator", "amdgpu:gfx1150"]
+    assert _mojo_target_accelerator_args("cpu") == []
+    assert _mojo_target_accelerator_args("nvidia") == []
+
+    monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "amdgpu:gfx942")
+    assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]
+
+    monkeypatch.delenv("METHYLGRAPHER_AMDGPU_ARCH", raising=False)
+    assert _mojo_target_accelerator_args("amd") == []
+
+
+def test_should_use_wsl_rocm_sync(tmp_path: Path):
+    from engine.fq2bam_meth import _should_use_wsl_rocm_sync
+
+    dxg = tmp_path / "dxg"
+    dxg.write_text("", encoding="utf-8")
+    assert _should_use_wsl_rocm_sync("amd", dxg) is True
+    assert _should_use_wsl_rocm_sync("hip", dxg) is True
+    assert _should_use_wsl_rocm_sync("nvidia", dxg) is False
+    assert _should_use_wsl_rocm_sync("cpu", dxg) is False
+    assert _should_use_wsl_rocm_sync("amd", tmp_path / "missing_dxg") is False
+
+

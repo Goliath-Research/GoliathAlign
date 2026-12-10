@@ -520,6 +520,25 @@ def _mojo_bin() -> List[str]:
     raise RuntimeError("mojo / pixi not found (required for Mojo linear mapper)")
 
 
+def _mojo_target_accelerator_args(device: str) -> List[str]:
+    """Pass explicit AMDGPU target to ``mojo`` when pinned (e.g. ``gfx1150``)."""
+    if str(device).strip().lower() not in {"amd", "hip", "rocm"}:
+        return []
+    arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+    if not arch:
+        return []
+    target = arch if ":" in arch else f"amdgpu:{arch}"
+    return ["--target-accelerator", target]
+
+
+def _should_use_wsl_rocm_sync(device: str, dxg_path: Path = Path("/dev/dxg")) -> bool:
+    """Return True when targeting AMD ROCm/HIP inside WSL2 (``/dev/dxg``)."""
+    return (
+        str(device).strip().lower() in {"amd", "hip", "rocm"}
+        and dxg_path.exists()
+    )
+
+
 def run_mojo_linear_map(
     *,
     c2t_ref: Path,
@@ -572,7 +591,7 @@ def run_mojo_linear_map(
             stdout=subprocess.DEVNULL,
             stderr=view_err,
         )
-    cmd = _mojo_bin() + [
+    cmd = _mojo_bin() + _mojo_target_accelerator_args(device) + [
         "-I",
         "gpu-common/src",
         "-I",
@@ -612,6 +631,8 @@ def run_mojo_linear_map(
             handle.write(f"STREAM_BAM: {out_bam} (no on-disk SAM)\n")
         handle.flush()
         env = os.environ.copy()
+        if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
+            env["MODULAR_DEBUG"] = "device-sync-mode"
         eng = resolve_linear_engine()
         if str(device).lower() in {"cpu", "host"} and eng == "fm":
             eng = "parity"

@@ -18,7 +18,7 @@ from typing import NamedTuple, Optional
 class GpuHbmInfo(NamedTuple):
     free_bytes: int
     total_bytes: int
-    source: str  # nvidia-smi | nvml | rocm-smi
+    source: str  # nvidia-smi | nvml | rocm-smi | rocminfo
 
 
 def _gib(n: int) -> float:
@@ -57,13 +57,33 @@ def hbm_info_nvidia() -> Optional[GpuHbmInfo]:
     return GpuHbmInfo(free_mib << 20, total_mib << 20, "nvidia-smi")
 
 
-def hbm_info_rocm() -> Optional[GpuHbmInfo]:
-    """Best-effort free/total via rocm-smi (AMD)."""
-    if shutil.which("rocm-smi") is None:
+def _parse_rocminfo_gpu_pool_bytes(text: str) -> Optional[int]:
+    """Return max GLOBAL pool size in bytes across GPU agents in ``rocminfo`` output."""
+    best: Optional[int] = None
+    sections = re.split(r"(?m)^\s*Agent\s+\d+\s*$", text)
+    for section in sections[1:]:
+        if not re.search(r"(?m)^\s*Device Type:\s*GPU\b", section):
+            continue
+        pools = re.split(r"(?m)^\s*Pool\s+\d+\s*$", section)
+        for pool in pools[1:]:
+            if not re.search(r"(?m)^\s*Segment:\s*GLOBAL\b", pool):
+                continue
+            m = re.search(r"(?m)^\s*Size:\s*(\d+)(?:\s*\([^)]*\))?\s*KB\b", pool)
+            if not m:
+                continue
+            size_bytes = int(m.group(1)) * 1024
+            if size_bytes > 0 and (best is None or size_bytes > best):
+                best = size_bytes
+    return best
+
+
+def _hbm_info_rocminfo() -> Optional[GpuHbmInfo]:
+    """Fallback GPU memory probe via ``rocminfo`` (e.g. ROCm-on-WSL2 ROCDXG)."""
+    if shutil.which("rocminfo") is None:
         return None
     try:
         r = subprocess.run(
-            ["rocm-smi", "--showmeminfo", "vram"],
+            ["rocminfo"],
             check=False,
             capture_output=True,
             text=True,
@@ -73,16 +93,36 @@ def hbm_info_rocm() -> Optional[GpuHbmInfo]:
         return None
     if r.returncode != 0:
         return None
-    text = r.stdout + "\n" + r.stderr
-    # Typical: "GPU[0] ... Total Memory (B): 17163091968" / "Total Used Memory (B): …"
-    totals = [int(x) for x in re.findall(r"Total Memory \(B\):\s*(\d+)", text)]
-    useds = [int(x) for x in re.findall(r"Total Used Memory \(B\):\s*(\d+)", text)]
-    if not totals:
+    total = _parse_rocminfo_gpu_pool_bytes(r.stdout)
+    if total is None:
         return None
-    total = totals[0]
-    used = useds[0] if useds else 0
-    free = max(total - used, 0)
-    return GpuHbmInfo(free, total, "rocm-smi")
+    return GpuHbmInfo(total, total, "rocminfo")
+
+
+def hbm_info_rocm() -> Optional[GpuHbmInfo]:
+    """Best-effort free/total via rocm-smi (AMD), falling back to rocminfo."""
+    if shutil.which("rocm-smi") is not None:
+        try:
+            r = subprocess.run(
+                ["rocm-smi", "--showmeminfo", "vram"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            r = None
+        if r is not None and r.returncode == 0:
+            text = r.stdout + "\n" + r.stderr
+            # Typical: "GPU[0] ... Total Memory (B): 17163091968" / "Total Used Memory (B): …"
+            totals = [int(x) for x in re.findall(r"Total Memory \(B\):\s*(\d+)", text)]
+            useds = [int(x) for x in re.findall(r"Total Used Memory \(B\):\s*(\d+)", text)]
+            if totals:
+                total = totals[0]
+                used = useds[0] if useds else 0
+                free = max(total - used, 0)
+                return GpuHbmInfo(free, total, "rocm-smi")
+    return _hbm_info_rocminfo()
 
 
 def hbm_info(device: str = "auto") -> GpuHbmInfo:

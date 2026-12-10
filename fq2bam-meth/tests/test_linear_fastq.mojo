@@ -131,5 +131,56 @@ def main() raises:
     if ae.n1 != 0:
         raise Error("eof batch should be empty")
 
+    # Regression test: records spanning >64 KiB pipe refill boundaries must not clobber earlier fields.
+    var rbig = d + "/r1_big.fq.gz"
+    var seq120 = (
+        "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT"
+        + "TGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCA"
+    )
+    var q60 = String("IIIIIIIIIIJJJJJJJJJJKKKKKKKKKKLLLLLLLLLLIIIIIIIIIIJJJJJJJJJJ")
+    var qual120 = q60 + q60
+    var bzf = gzip.open(rbig, "wb")
+    var ri = 0
+    while ri < 1200:
+        var rec = (
+            "@read_pipe_"
+            + String(ri)
+            + " 1:N:0:1\n"
+            + seq120
+            + "\n+\n"
+            + qual120
+            + "\n"
+        )
+        bzf.write(builtins.bytes(rec, "ascii"))
+        ri += 1
+    bzf.close()
+
+    var sb = fq_open(rbig, String(""), String("C2T"), String(""))
+    var ab = FastqArena()
+    fq_reserve(ab, 2000, False)
+    fq_read_batch(sb, ab, 2000)
+    fq_close(sb)
+    if ab.n1 != 1200:
+        raise Error("pipe boundary expected 1200 got " + String(ab.n1))
+    var k = 0
+    while k < 1200:
+        if ab.orig1_len[k] != 120 or ab.qual1_len[k] != 120:
+            raise Error("pipe boundary length mismatch at " + String(k))
+        var j = 0
+        while j < ab.name1_len[k]:
+            if ab.data[ab.name1_off[k] + j] == UInt8(10):
+                raise Error("newline in name at " + String(k))
+            j += 1
+        j = 0
+        while j < 120:
+            if (
+                ab.data[ab.orig1_off[k] + j] == UInt8(10)
+                or ab.data[ab.seq1_off[k] + j] == UInt8(10)
+                or ab.data[ab.qual1_off[k] + j] == UInt8(10)
+            ):
+                raise Error("newline in seq/qual at " + String(k))
+            j += 1
+        k += 1
+
     print("OK linear_fastq n1=", a.n1, " max_len=", a.max_len)
     exit(0)

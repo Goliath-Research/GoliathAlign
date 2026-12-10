@@ -1152,6 +1152,129 @@ def map_fastq_fm_gpu(
                 code = 3
             codes[unsafe_offset=idx] = code
 
+        @inline(.always)
+        def _fm_pac_base(pac: Pointer[UInt8, MutAnyOrigin], pos: Int64) -> Int64:
+            return Int64(
+                (pac[unsafe_offset=pos >> 2] >> UInt8(((~pos) & 3) << 1)) & 3
+            )
+
+        @inline(.always)
+        def _fm_q_code(
+            codes: Pointer[UInt8, MutAnyOrigin],
+            q_base: Int64,
+            qlen: Int64,
+            is_rev: Int64,
+            k: Int64,
+        ) -> Int64:
+            if is_rev == 0:
+                return Int64(codes[unsafe_offset=q_base + k])
+            var qr = Int64(codes[unsafe_offset=q_base + (qlen - 1 - k)])
+            if qr <= 3:
+                return 3 - qr
+            return 4
+
+        @inline(.always)
+        def _fm_shift_indel_cost(
+            pac: Pointer[UInt8, MutAnyOrigin],
+            codes: Pointer[UInt8, MutAnyOrigin],
+            q_base: Int64,
+            qlen: Int64,
+            is_rev: Int64,
+            ref_l: Int64,
+            q_l: Int64,
+            ref_r: Int64,
+            q_r: Int64,
+            n_cmp: Int64,
+            gap_pen: Int64,
+        ) -> Int64:
+            var tot_r = Int64(0)
+            var delta = Int64(0)
+            var min_delta = Int64(0)
+            var i = Int64(0)
+            while i < n_cmp:
+                var rl = _fm_pac_base(pac, ref_l + i)
+                var ql = _fm_q_code(codes, q_base, qlen, is_rev, q_l + i)
+                var rr = _fm_pac_base(pac, ref_r + i)
+                var qr = _fm_q_code(codes, q_base, qlen, is_rev, q_r + i)
+                var ml = Int64(1) if (rl > 3 or ql > 3 or rl != ql) else Int64(0)
+                var mr = Int64(1) if (rr > 3 or qr > 3 or rr != qr) else Int64(0)
+                tot_r += mr
+                delta += ml - mr
+                if delta < min_delta:
+                    min_delta = delta
+                i += 1
+            return tot_r + min_delta + gap_pen
+
+        @inline(.always)
+        def _fm_eval_indels(
+            pac: Pointer[UInt8, MutAnyOrigin],
+            codes: Pointer[UInt8, MutAnyOrigin],
+            q_base: Int64,
+            qlen: Int64,
+            is_rev: Int64,
+            coff: Int64,
+            clen: Int64,
+            base_local: Int64,
+            q_off: Int64,
+            sub_len: Int64,
+            max_d: Int64,
+            budget: Int64,
+            mut best_cost: Int64,
+            mut best_local: Int64,
+        ) -> Bool:
+            var improved = False
+            var bstart = coff + base_local
+            var d = Int64(1)
+            while d <= max_d:
+                var gap_pen = Int64(2) + (d >> 2)
+                if sub_len >= 24 and bstart >= coff and bstart + sub_len + d <= coff + clen:
+                    var c1 = _fm_shift_indel_cost(
+                        pac, codes, q_base, qlen, is_rev,
+                        bstart, q_off, bstart + d, q_off, sub_len, gap_pen,
+                    )
+                    if c1 <= budget and c1 < best_cost:
+                        best_cost = c1
+                        best_local = base_local
+                        improved = True
+                if (
+                    sub_len >= 24
+                    and base_local >= d
+                    and bstart - d >= coff
+                    and bstart + sub_len <= coff + clen
+                ):
+                    var c2 = _fm_shift_indel_cost(
+                        pac, codes, q_base, qlen, is_rev,
+                        bstart - d, q_off, bstart, q_off, sub_len, gap_pen,
+                    )
+                    if c2 <= budget and c2 < best_cost:
+                        best_cost = c2
+                        best_local = base_local - d
+                        improved = True
+                var ins_len = sub_len - d
+                if ins_len >= 24:
+                    if bstart >= coff and bstart + ins_len <= coff + clen:
+                        var c3 = _fm_shift_indel_cost(
+                            pac, codes, q_base, qlen, is_rev,
+                            bstart, q_off, bstart, q_off + d, ins_len, gap_pen,
+                        )
+                        if c3 <= budget and c3 < best_cost:
+                            best_cost = c3
+                            best_local = base_local
+                            improved = True
+                    if bstart + d >= coff and bstart + d + ins_len <= coff + clen:
+                        var c4 = _fm_shift_indel_cost(
+                            pac, codes, q_base, qlen, is_rev,
+                            bstart + d, q_off, bstart + d, q_off + d, ins_len, gap_pen,
+                        )
+                        if c4 <= budget and c4 < best_cost:
+                            best_cost = c4
+                            best_local = base_local + d
+                            improved = True
+                if best_cost <= 3:
+                    break
+                d += 1
+            return improved
+
         def fm_seed_extend_kernel(
             bwt: Pointer[UInt32, MutAnyOrigin],
             sa: Pointer[UInt64, MutAnyOrigin],
@@ -1727,101 +1850,41 @@ def map_fastq_fm_gpu(
                                                         return
                                             elif (
                                                 adj == 0
-                                                and is_rev == 0
                                                 and (nm > budget or alen < 24)
                                             ):
-                                                # 1bp deletion on a coarse g grid.
-                                                if bstart + qlen + 1 <= coff + clen:
-                                                    var g = Int64(0)
-                                                    while g <= qlen:
-                                                        var nm_d = Int64(1)
-                                                        var t = Int64(0)
-                                                        while (
-                                                            t < g and nm_d <= budget
-                                                        ):
-                                                            var rcd = Int64(
-                                                                (
-                                                                    pac[unsafe_offset=
-                                                                        (bstart + t)
-                                                                        >> 2
-                                                                    ]
-                                                                    >> UInt8(
-                                                                        (
-                                                                            (
-                                                                                ~(
-                                                                                    bstart
-                                                                                    + t
-                                                                                )
-                                                                            )
-                                                                            & 3
-                                                                        )
-                                                                        << 1
-                                                                    )
-                                                                )
-                                                                & 3
-                                                            )
-                                                            var qcd = Int64(
-                                                                codes[unsafe_offset=q_base + t]
-                                                            )
-                                                            if (
-                                                                rcd > 3
-                                                                or qcd > 3
-                                                                or rcd != qcd
-                                                            ):
-                                                                nm_d += 1
-                                                            t += 1
-                                                        while (
-                                                            t < qlen
-                                                            and nm_d <= budget
-                                                        ):
-                                                            var rcd2 = Int64(
-                                                                (
-                                                                    pac[unsafe_offset=
-                                                                        (
-                                                                            bstart
-                                                                            + t
-                                                                            + 1
-                                                                        )
-                                                                        >> 2
-                                                                    ]
-                                                                    >> UInt8(
-                                                                        (
-                                                                            (
-                                                                                ~(
-                                                                                    bstart
-                                                                                    + t
-                                                                                    + 1
-                                                                                )
-                                                                            )
-                                                                            & 3
-                                                                        )
-                                                                        << 1
-                                                                    )
-                                                                )
-                                                                & 3
-                                                            )
-                                                            var qcd2 = Int64(
-                                                                codes[unsafe_offset=q_base + t]
-                                                            )
-                                                            if (
-                                                                rcd2 > 3
-                                                                or qcd2 > 3
-                                                                or rcd2 != qcd2
-                                                            ):
-                                                                nm_d += 1
-                                                            t += 1
-                                                        if (
-                                                            nm_d <= budget
-                                                            and nm_d < best_nm
-                                                        ):
-                                                            best_nm = nm_d
-                                                            best_rid = crid
-                                                            best_pos = local
-                                                            best_sl = 0
-                                                            best_sr = 0
-                                                            best_mq = 20
-                                                            best_flag = 0
-                                                        g += 4
+                                                var ind_cost = best_nm
+                                                var ind_local = local
+                                                if _fm_eval_indels(
+                                                    pac, codes, q_base, qlen, is_rev,
+                                                    coff, clen, local, 0, qlen, 8, budget,
+                                                    ind_cost, ind_local,
+                                                ):
+                                                    best_nm = ind_cost
+                                                    best_rid = crid
+                                                    best_pos = ind_local
+                                                    best_sl = 0
+                                                    best_sr = 0
+                                                    best_mq = 20
+                                                    best_flag = is_rev * 16
+                                                elif (
+                                                    (sl > 0 or sr > 0)
+                                                    and alen >= 24
+                                                    and best_nm > budget
+                                                ):
+                                                    var sc_cost = best_nm
+                                                    var sc_local = local + sl
+                                                    if _fm_eval_indels(
+                                                        pac, codes, q_base, qlen, is_rev,
+                                                        coff, clen, local + sl, sl, alen, 4, budget,
+                                                        sc_cost, sc_local,
+                                                    ):
+                                                        best_nm = sc_cost
+                                                        best_rid = crid
+                                                        best_pos = sc_local
+                                                        best_sl = sl
+                                                        best_sr = sr
+                                                        best_mq = 15
+                                                        best_flag = is_rev * 16
                                     adj += 1
                         hi += 1
                 e += seed_stride
@@ -1903,9 +1966,15 @@ def map_fastq_fm_gpu(
             var best_nm = Int64(9999)
             var best_pos = Int64(0)
             var best_flag = Int64(0)
-            var scan_nm = Int64(9999)
-            var scan_local = lo
-            var scan_rev = Int64(0)
+            var best_sl = Int64(0)
+            var best_sr = Int64(0)
+            var half = qlen // 2
+            var scan_l_mm = Int64(9999)
+            var scan_l_local = lo
+            var scan_l_rev = Int64(0)
+            var scan_r_mm = Int64(9999)
+            var scan_r_local = lo
+            var scan_r_rev = Int64(0)
             var mate_rev = (Int64(out_flag[unsafe_offset=src]) & 16) != 0
             var pass_s = Int64(0)
             while pass_s < 2:
@@ -1926,75 +1995,111 @@ def map_fastq_fm_gpu(
                     if bstart < 0 or UInt64(bstart + qlen) > l_pac:
                         local += 1
                         continue
-                    var nm = Int64(0)
+                    var left_mm = Int64(0)
+                    var right_mm = Int64(0)
                     var j = Int64(0)
-                    while j < qlen and nm <= budget + 4:
-                        var ppos = bstart + j
-                        var rb = Int64(
-                            (pac[unsafe_offset=ppos >> 2] >> UInt8(((~ppos) & 3) << 1)) & 3
-                        )
-                        var qc = Int64(codes[unsafe_offset=q_base + j])
-                        if is_rev != 0:
-                            var qcr = Int64(codes[unsafe_offset=q_base + (qlen - 1 - j)])
-                            if qcr <= 3:
-                                qc = 3 - qcr
-                            else:
-                                qc = 4
+                    while j < qlen:
+                        var rb = _fm_pac_base(pac, bstart + j)
+                        var qc = _fm_q_code(codes, q_base, qlen, is_rev, j)
                         if rb > 3 or qc > 3 or rb != qc:
-                            nm += 1
+                            if j < half:
+                                left_mm += 1
+                            else:
+                                right_mm += 1
                         j += 1
-                    if nm < scan_nm:
-                        scan_nm = nm
-                        scan_local = local
-                        scan_rev = is_rev
+                    var nm = left_mm + right_mm
+                    if left_mm < scan_l_mm:
+                        scan_l_mm = left_mm
+                        scan_l_local = local
+                        scan_l_rev = is_rev
+                    if right_mm < scan_r_mm:
+                        scan_r_mm = right_mm
+                        scan_r_local = local
+                        scan_r_rev = is_rev
                     if nm <= budget and nm < best_nm:
                         best_nm = nm
                         best_pos = local
                         best_flag = is_rev * 16
+                        best_sl = 0
+                        best_sr = 0
+                        if best_nm == 0:
+                            break
                     local += 1
+                if best_nm == 0:
+                    break
                 pass_s += 1
-            if best_nm > budget and scan_nm < 9999:
-                var bstart = coff + scan_local
-                if bstart >= 0 and UInt64(bstart + qlen + 1) <= l_pac:
-                    var g = Int64(0)
-                    while g <= qlen:
-                        var nm_d = Int64(1)
-                        var t = Int64(0)
-                        while t < g and nm_d <= budget:
-                            var p0 = bstart + t
-                            var rb0 = Int64(
-                                (pac[unsafe_offset=p0 >> 2] >> UInt8(((~p0) & 3) << 1)) & 3
-                            )
-                            var qc0 = Int64(codes[unsafe_offset=q_base + t])
-                            if scan_rev != 0:
-                                var q0r = Int64(codes[unsafe_offset=q_base + (qlen - 1 - t)])
-                                if q0r <= 3:
-                                    qc0 = 3 - q0r
-                                else:
-                                    qc0 = 4
-                            if rb0 > 3 or qc0 > 3 or rb0 != qc0:
-                                nm_d += 1
-                            t += 1
-                        while t < qlen and nm_d <= budget:
-                            var p1 = bstart + t + 1
-                            var rb1 = Int64(
-                                (pac[unsafe_offset=p1 >> 2] >> UInt8(((~p1) & 3) << 1)) & 3
-                            )
-                            var qc1 = Int64(codes[unsafe_offset=q_base + t])
-                            if scan_rev != 0:
-                                var q1r = Int64(codes[unsafe_offset=q_base + (qlen - 1 - t)])
-                                if q1r <= 3:
-                                    qc1 = 3 - q1r
-                                else:
-                                    qc1 = 4
-                            if rb1 > 3 or qc1 > 3 or rb1 != qc1:
-                                nm_d += 1
-                            t += 1
-                        if nm_d <= budget and nm_d < best_nm:
-                            best_nm = nm_d
-                            best_pos = scan_local
-                            best_flag = scan_rev * 16
-                        g += 4
+            if best_nm > budget:
+                var clip_cap = max_soft
+                if clip_cap < 0:
+                    clip_cap = 0
+                if clip_cap > qlen // 3:
+                    clip_cap = qlen // 3
+                var ci = Int64(0)
+                while ci < 2:
+                    var cand_mm = scan_l_mm if ci == 0 else scan_r_mm
+                    var cand_local = scan_l_local if ci == 0 else scan_r_local
+                    var cand_rev = scan_l_rev if ci == 0 else scan_r_rev
+                    if cand_mm < 9999:
+                        var bstart = coff + cand_local
+                        if clip_cap > 0:
+                            var sl = Int64(0)
+                            while sl < clip_cap:
+                                var p0 = bstart + sl
+                                if p0 < coff or p0 >= coff + clen:
+                                    sl += 1
+                                    continue
+                                var rb0 = _fm_pac_base(pac, p0)
+                                var qc0 = _fm_q_code(codes, q_base, qlen, cand_rev, sl)
+                                if rb0 <= 3 and qc0 <= 3 and rb0 == qc0:
+                                    break
+                                sl += 1
+                            var sr = Int64(0)
+                            while sr < clip_cap:
+                                var jr = qlen - 1 - sr
+                                if jr <= sl:
+                                    break
+                                var p1 = bstart + jr
+                                if p1 < coff or p1 >= coff + clen:
+                                    sr += 1
+                                    continue
+                                var rb1 = _fm_pac_base(pac, p1)
+                                var qc1 = _fm_q_code(codes, q_base, qlen, cand_rev, jr)
+                                if rb1 <= 3 and qc1 <= 3 and rb1 == qc1:
+                                    break
+                                sr += 1
+                            var alen = qlen - sl - sr
+                            if alen >= 24 and (sl > 0 or sr > 0):
+                                var nm_sc = Int64(0)
+                                var jm = sl
+                                while jm < qlen - sr and nm_sc <= budget:
+                                    var pm = bstart + jm
+                                    if pm < coff or pm >= coff + clen:
+                                        nm_sc += 1
+                                    else:
+                                        var rbm = _fm_pac_base(pac, pm)
+                                        var qcm = _fm_q_code(codes, q_base, qlen, cand_rev, jm)
+                                        if rbm > 3 or qcm > 3 or rbm != qcm:
+                                            nm_sc += 1
+                                    jm += 1
+                                if nm_sc <= budget and nm_sc < best_nm:
+                                    best_nm = nm_sc
+                                    best_pos = cand_local + sl
+                                    best_flag = cand_rev * 16
+                                    best_sl = sl
+                                    best_sr = sr
+                        var ind_cost = best_nm
+                        var ind_local = cand_local
+                        if _fm_eval_indels(
+                            pac, codes, q_base, qlen, cand_rev,
+                            coff, clen, cand_local, 0, qlen, 8, budget,
+                            ind_cost, ind_local,
+                        ):
+                            best_nm = ind_cost
+                            best_pos = ind_local
+                            best_flag = cand_rev * 16
+                            best_sl = 0
+                            best_sr = 0
+                    ci += 1
             if best_nm <= budget:
                 var mq: UInt32 = 20
                 if best_nm == 0:
@@ -2005,8 +2110,8 @@ def map_fastq_fm_gpu(
                 out_pos[unsafe_offset=dst] = UInt32(best_pos)
                 out_mapq[unsafe_offset=dst] = mq
                 out_flag[unsafe_offset=dst] = Int32(best_flag)
-                out_sl[unsafe_offset=dst] = 0
-                out_sr[unsafe_offset=dst] = 0
+                out_sl[unsafe_offset=dst] = UInt32(best_sl)
+                out_sr[unsafe_offset=dst] = UInt32(best_sr)
                 out_nm[unsafe_offset=dst] = UInt32(best_nm)
 
         var api = _device_api(resolved)
@@ -2075,7 +2180,7 @@ def map_fastq_fm_gpu(
         # Unique SMEM left-extend; stride is right-endpoint spacing.
         var seed_stride = _env_int("METHYLGRAPHER_FM_SEED_STRIDE", 2)
         var max_occ = _env_int("METHYLGRAPHER_FM_MAX_OCC", 4096)
-        var max_diff = _env_int("METHYLGRAPHER_FM_MAX_DIFF", 12)
+        var max_diff = _env_int("METHYLGRAPHER_FM_MAX_DIFF", 16)
         var max_soft = _env_int("METHYLGRAPHER_FM_MAX_SOFT", 20)
         var max_adj = _env_int("METHYLGRAPHER_FM_ADJ", 8)
         var rescue_win = _env_int("METHYLGRAPHER_FM_RESCUE_WIN", 512)

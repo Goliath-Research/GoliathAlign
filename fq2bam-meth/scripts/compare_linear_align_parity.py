@@ -78,6 +78,19 @@ def _idxstats_counts(bam: Path) -> Dict[str, int]:
     return out
 
 
+def _canonicalize_bwameth_idxstats(counts: Dict[str, int]) -> Dict[str, int]:
+    """Fold paired bwameth dual-strand contigs (``f<c>`` / ``r<c>``) into ``<c>``."""
+    out: Dict[str, int] = {}
+    for chrom, val in counts.items():
+        if len(chrom) > 1 and chrom[0] in {"f", "r"}:
+            canon = chrom[1:]
+            if f"f{canon}" in counts and f"r{canon}" in counts:
+                out[canon] = out.get(canon, 0) + val
+                continue
+        out[chrom] = out.get(chrom, 0) + val
+    return out
+
+
 def _spearman(xs: list[float], ys: list[float]) -> float:
     """Rank Spearman without numpy (small chrom vectors)."""
     n = len(xs)
@@ -139,8 +152,8 @@ def compare(
     f_mojo = _run_flagstat(mojo_bam)
     delta = abs(f_clara["mapped_rate"] - f_mojo["mapped_rate"])
 
-    idx_clara = _idxstats_counts(clara_bam)
-    idx_mojo = _idxstats_counts(mojo_bam)
+    idx_clara = _canonicalize_bwameth_idxstats(_idxstats_counts(clara_bam))
+    idx_mojo = _canonicalize_bwameth_idxstats(_idxstats_counts(mojo_bam))
     # Gate on primary assembly contigs (1–22, X, Y, MT). Alt/decoy/random
     # contigs are sparse on 100k smokes and dominate all-contig Spearman noise
     # without reflecting WGBS science concordance.

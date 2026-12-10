@@ -368,32 +368,37 @@ def _store_rec(
     idx: Int,
     mate2: Bool,
 ) raises -> Bool:
+    # Copy each field out of pipe.buf immediately after its _pipe_line() call,
+    # because the next _pipe_line() can call _pipe_refill() and memmove pipe.buf.
     var hoff = 0
     var hlen = 0
     if not _pipe_line(pipe, hoff, hlen):
         return False
-    var soff = 0
-    var slen = 0
-    var poff = 0
-    var plen = 0
-    var qoff = 0
-    var qlen = 0
-    if not _pipe_line(pipe, soff, slen):
-        raise Error("truncated FASTQ (missing SEQ)")
-    if not _pipe_line(pipe, poff, plen):
-        raise Error("truncated FASTQ (missing +)")
-    if not _pipe_line(pipe, qoff, qlen):
-        raise Error("truncated FASTQ (missing QUAL)")
-    _ = poff
-    _ = plen
-    var buf_addr = Int(pipe.buf.unsafe_ptr())
     var qs = 0
     var qn = 0
-    _qname_span(buf_addr + hoff, hlen, qs, qn)
-    var name_off = _arena_push_raw(a, buf_addr + hoff + qs, qn, 0)
-    var orig_off = _arena_push_raw(a, buf_addr + soff, slen, 0)
-    var seq_off = _arena_push_raw(a, buf_addr + soff, slen, pipe.convert)
-    var qual_off = _arena_push_raw(a, buf_addr + qoff, qlen, 0)
+    _qname_span(Int(pipe.buf.unsafe_ptr()) + hoff, hlen, qs, qn)
+    var name_off = _arena_push_raw(a, Int(pipe.buf.unsafe_ptr()) + hoff + qs, qn, 0)
+
+    var soff = 0
+    var slen = 0
+    if not _pipe_line(pipe, soff, slen):
+        raise Error("truncated FASTQ (missing SEQ)")
+    var seq_src = Int(pipe.buf.unsafe_ptr()) + soff
+    var orig_off = _arena_push_raw(a, seq_src, slen, 0)
+    var seq_off = _arena_push_raw(a, seq_src, slen, pipe.convert)
+
+    var poff = 0
+    var plen = 0
+    if not _pipe_line(pipe, poff, plen):
+        raise Error("truncated FASTQ (missing +)")
+    _ = poff
+    _ = plen
+
+    var qoff = 0
+    var qlen = 0
+    if not _pipe_line(pipe, qoff, qlen):
+        raise Error("truncated FASTQ (missing QUAL)")
+    var qual_off = _arena_push_raw(a, Int(pipe.buf.unsafe_ptr()) + qoff, qlen, 0)
     if mate2:
         a.name2_off[idx] = name_off
         a.name2_len[idx] = qn
