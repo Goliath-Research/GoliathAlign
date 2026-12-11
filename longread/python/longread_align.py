@@ -532,7 +532,66 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def mojo_engine_binary(entry: str) -> List[str]:
+_AMD_DEVICES = frozenset({"amd", "hip", "rocm"})
+_WSL_DXG = Path("/dev/dxg")
+
+
+def _targets_amd(device: str, dxg_path: Optional[Path] = None) -> bool:
+    """True when ``device`` is AMD, or ``auto`` that will resolve to AMD.
+
+    ``auto`` mirrors ``gpu-common/src/gpu_device.mojo``: an explicit
+    ``METHYLGRAPHER_GIRAFFE_DEVICE`` / ``METHYLGRAPHER_ALIGN_DEVICE`` wins;
+    otherwise AMD is assumed when no NVIDIA driver is present and a ROCm
+    stack is (``/dev/dxg`` on WSL2, or ``rocminfo`` / ``rocm-smi`` on PATH).
+    """
+    dev = device.strip().lower()
+    if dev in _AMD_DEVICES:
+        return True
+    if dev not in {"", "auto"}:
+        return False
+    pinned = (
+        os.environ.get("METHYLGRAPHER_GIRAFFE_DEVICE", "").strip()
+        or os.environ.get("METHYLGRAPHER_ALIGN_DEVICE", "").strip()
+    ).lower()
+    if pinned and pinned != "auto":
+        return pinned in _AMD_DEVICES
+    if shutil.which("nvidia-smi") is not None:
+        return False
+    dxg = _WSL_DXG if dxg_path is None else dxg_path
+    return dxg.exists() or shutil.which("rocminfo") is not None or shutil.which("rocm-smi") is not None
+
+
+def _mojo_target_accelerator_args(device: str) -> List[str]:
+    """Pass explicit AMDGPU target to ``mojo build`` when pinned (e.g. ``gfx1150``)."""
+    if not _targets_amd(device):
+        return []
+    arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+    if not arch:
+        return []
+    target = arch if ":" in arch else f"amdgpu:{arch}"
+    return ["--target-accelerator", target]
+
+
+def _should_use_wsl_rocm_sync(device: str, dxg_path: Optional[Path] = None) -> bool:
+    """Return True when targeting AMD ROCm/HIP inside WSL2 (``/dev/dxg``)."""
+    dxg = _WSL_DXG if dxg_path is None else dxg_path
+    return dxg.exists() and _targets_amd(device, dxg)
+
+
+def mojo_engine_env(device: str) -> Dict[str, str]:
+    """Subprocess env for a longread Mojo engine.
+
+    WSL2 ROCm (``/dev/dxg``) faults on the async HIP queue
+    (``HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION``), so force
+    ``MODULAR_DEBUG=device-sync-mode`` unless the caller already set it.
+    """
+    env = os.environ.copy()
+    if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
+        env["MODULAR_DEBUG"] = "device-sync-mode"
+    return env
+
+
+def mojo_engine_binary(entry: str, device: str = "auto") -> List[str]:
     """Build (once, cached by source hash) and return argv for a longread Mojo engine.
 
     Raises RuntimeError when no Mojo toolchain is available: callers must never
@@ -556,8 +615,8 @@ def mojo_engine_binary(entry: str) -> List[str]:
     for src in srcs:
         h.update(src.name.encode())
         h.update(src.read_bytes())
-    target = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
-    h.update(target.encode())
+    target_args = _mojo_target_accelerator_args(device)
+    h.update(" ".join(target_args).encode())
     cache = Path(os.environ.get("GOLIATH_ALIGN_MOJO_CACHE", str(Path(tempfile.gettempdir()) / "goliath_align_mojo")))
     cache.mkdir(parents=True, exist_ok=True)
     binary = cache / f"{entry}-{h.hexdigest()[:16]}"
@@ -570,10 +629,7 @@ def mojo_engine_binary(entry: str) -> List[str]:
     else:
         raise RuntimeError("Mojo toolchain (pixi or mojo) not found; MojoLongReadAlign engine unavailable")
     if not binary.exists():
-        cmd = prefix + ["mojo", "build"]
-        if target:
-            cmd += ["--target-accelerator", target if ":" in target else f"amdgpu:{target}"]
-        cmd += [
+        cmd = prefix + ["mojo", "build"] + target_args + [
             "-I", str(gc_src),
             "-I", str(lr_src),
             str(lr_src / f"{entry}.mojo"),
@@ -602,7 +658,7 @@ def run_mojo_longread_engine(
     w: int,
 ) -> Tuple[List[AlignedRecord], Dict[str, str]]:
     """Run ``longread_mapper.mojo`` and rebuild records (MM/ML tags kept verbatim)."""
-    argv0 = mojo_engine_binary("longread_mapper")
+    argv0 = mojo_engine_binary("longread_mapper", device)
     with tempfile.TemporaryDirectory(prefix="mojo_lr_engine_") as tmp:
         tdir = Path(tmp)
         reads_tsv = tdir / "reads.tsv"
@@ -611,9 +667,6 @@ def run_mojo_longread_engine(
                 fh.write(f"{qname}\t{seq}\t{qual}\n")
         out_tsv = tdir / "aln.tsv"
         report = tdir / "report.txt"
-        env = os.environ.copy()
-        if str(device).strip().lower() in {"amd", "hip", "rocm"} and Path("/dev/dxg").exists():
-            env.setdefault("MODULAR_DEBUG", "device-sync-mode")
         subprocess.run(
             argv0
             + [
@@ -626,7 +679,7 @@ def run_mojo_longread_engine(
                 "-w", str(w),
             ],
             check=True,
-            env=env,
+            env=mojo_engine_env(device),
         )
         rows = out_tsv.read_text(encoding="utf-8").splitlines()
         rep = _read_kv(report)

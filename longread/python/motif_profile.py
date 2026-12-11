@@ -558,9 +558,10 @@ class MojoMotifEngine:
         work_dir: Path,
     ) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from longread_align import mojo_engine_binary
+        from longread_align import mojo_engine_binary, mojo_engine_env
 
-        self.argv0 = mojo_engine_binary("motif_engine")
+        self.argv0 = mojo_engine_binary("motif_engine", device)
+        self.env = mojo_engine_env(device)
         self.ref_path = ref_path
         self.device = device
         self.meth_threshold = meth_threshold
@@ -596,6 +597,7 @@ class MojoMotifEngine:
             ],
             check=True,
             stdout=subprocess.DEVNULL,
+            env=self.env,
         )
         for line in rep_path.read_text(encoding="utf-8").splitlines():
             if "=" in line:
