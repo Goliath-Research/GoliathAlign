@@ -3,7 +3,7 @@
   "id": "goliathalign",
   "name": "GoliathAlign",
   "tagline": "Standalone multi-platform sequence aligner in Mojo for bisulfite, pangenome, and Nanopore long-read methylomes across CPU, NVIDIA, and AMD hardware.",
-  "description": "GoliathAlign maps whole-genome bisulfite reads, converted pangenome graphs, and Nanopore long-read bacterial methylomes (`MojoLongReadAlign` and `MojoMotifProfile`) from a single MIT-licensed Mojo toolkit. It runs across Linux x86-64, Linux ARM64, and macOS Apple Silicon on CPU, NVIDIA CUDA, and AMD ROCm/HIP via Mojo `DeviceContext`, deploying portably across major clouds (AWS, Azure, GCP, OCI, RunPod) and on-premises HPC without single-vendor hardware lock-in. Install a checkout with pixi, or unpack the Ubuntu 22.04 host runtime published as release `0.1.0-jammy`.",
+  "description": "GoliathAlign is ready for whole-genome bisulfite alignment, converted pangenome graph mapping, and Nanopore long-read bacterial methylome analysis (`MojoLongReadAlign` and `MojoMotifProfile`) from a single MIT-licensed Mojo toolkit. It is validated on CPU, NVIDIA CUDA, and AMD ROCm/HIP hardware via Mojo `DeviceContext`, and awaits hardware availability for testing on the remaining target platforms (Apple, AWS Trainium, Google TPU, Broadcom). Install a checkout with pixi, or unpack the Ubuntu 22.04 host runtime published as release `0.1.0-jammy`.",
   "category": "component",
   "features": [
     {
@@ -12,7 +12,7 @@
     },
     {
       "title": "Multi-platform hardware & major cloud portability",
-      "description": "Runs on Linux x86-64, Linux ARM64, and macOS Apple Silicon across CPU, NVIDIA CUDA (sm_90), and AMD ROCm/HIP (gfx942 or configurable METHYLGRAPHER_AMDGPU_ARCH) through Mojo DeviceContext—deploying cleanly across AWS, Azure, GCP, OCI, RunPod, and on-premises clusters with continuous hardware expansion."
+      "description": "Validated on CPU, NVIDIA CUDA (sm_90), and AMD ROCm/HIP (gfx942 or configurable METHYLGRAPHER_AMDGPU_ARCH) through Mojo DeviceContext—deploying cleanly across AWS, Azure, GCP, OCI, RunPod, and on-premises clusters, while awaiting hardware availability for testing on Apple, AWS Trainium, Google TPU, and Broadcom."
     },
     {
       "title": "Graph alignment and methylation calls",
@@ -35,5 +35,5 @@
   "related": [],
   "dependsOn": [],
   "license": "MIT",
-  "status": "alpha"
+  "status": "ready"
 }

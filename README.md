@@ -38,7 +38,7 @@ The published host runtime is separate from a pixi checkout. See [Release 0.1.0-
 | Linux ARM64 | pixi platform `linux-aarch64` |
 | macOS Apple Silicon | pixi platform `osx-arm64` |
 
-Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, and `amd`.
+Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, and `amd`. GoliathAlign is ready and validated on CPU, NVIDIA, and AMD hardware, and awaits hardware availability for testing on the remaining target platforms (Apple, AWS Trainium, Google TPU, Broadcom).
 
 | Device | Kernel label | `DeviceContext` API |
 |--------|--------------|---------------------|
