@@ -58,3 +58,20 @@ The `fm` engine writes a BGZF BAM that is already coordinate-sorted and duplicat
 `GOLIATH_ALIGN_GIRAFFE_READY` defaults to on. `0`, `false`, `no`, `off`, or `vg` keeps `align_engine=gpu_giraffe` but selects the `vg` path (`mojo_giraffe_ready` in `giraffe/python/quartet_map.py`). `MOJO_ALIGN_GIRAFFE_READY` and `METHYLGRAPHER_MOJO_GIRAFFE_READY` are the deprecated names of the same variable.
 
 `MojoGiraffe` is its own command. It does not consult `-align_engine`. It takes `-device auto|cpu|nvidia|amd` and writes the GAF you name with `-out_gaf`.
+
+## Long-read engines (MojoLongReadAlign, MojoMotifProfile)
+
+Both long-read actions run their compute in Mojo by default:
+
+| Action | Mojo entrypoint | What runs in Mojo |
+|--------|-----------------|-------------------|
+| `MojoLongReadAlign` | `longread/src/longread_mapper.mojo` | 2-bit k-mer encoding (DeviceContext kernel on CUDA / HIP, native loop on CPU), minimizer index, diagonal chaining, banded edit-distance CIGAR, MAPQ |
+| `MojoMotifProfile` | `longread/src/motif_engine.mojo` | IUPAC motif scans on both strands, per-site methylation accumulation, oriented-window k-mer methylation histograms (atomic DeviceContext kernel on CUDA / HIP) |
+
+`longread/python/longread_align.py` and `motif_profile.py` only do I/O (samtools, HDF5, JSON) and small candidate bookkeeping. MM:Z / ML:B:C tags are copied verbatim on both strands. The engine binary is built once per source hash into `GOLIATH_ALIGN_MOJO_CACHE` (default: system temp dir).
+
+The executed backend is recorded honestly as `engine_backend` (`mojo-cpu`, `mojo-cuda`, or `mojo-rocm`) plus a per-stage `engine_report` in `*.alignment_metrics.json` and `*.motifs_summary.json`. Pinning `-device nvidia|amd` fails when no DeviceContext opens; there is no silent CPU or Python fallback. The pure-Python reference engines stay available only when asked for explicitly (`-mapper python`, `-engine python`) and are labelled `python_reference`.
+
+### Hardware coverage
+
+GoliathAlign's Mojo implementation targets every platform Modular supports (NVIDIA, AMD, Apple, AWS Trainium, Google TPU, Broadcom, and others as Modular adds them), because the kernels go through MAX `DeviceContext` rather than vendor-specific code. Direct hardware testing so far covers CPU, NVIDIA and AMD, which is the hardware available to us; we make no benchmark claims for platforms we have not tested.

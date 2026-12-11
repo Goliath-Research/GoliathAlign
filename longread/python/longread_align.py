@@ -502,6 +502,167 @@ def align_one_read(
     )
 
 
+def _unmapped_record(qname: str, template_seq: str, template_qual: str, tags: List[str]) -> AlignedRecord:
+    seq_fwd = template_seq.upper()
+    return AlignedRecord(
+        qname=qname,
+        flag=4,
+        rname="*",
+        pos_1based=0,
+        mapq=0,
+        cigar="*",
+        seq=seq_fwd,
+        qual=template_qual,
+        tags=[t for t in tags if not t.startswith("NM:i:") and not t.startswith("AS:i:")],
+        is_mapped=False,
+        read_len=len(seq_fwd),
+        has_mm=any(t.startswith("MM:Z:") or t.startswith("Mm:Z:") for t in tags),
+        has_ml=any(t.startswith("ML:B:") or t.startswith("Ml:B:") for t in tags),
+    )
+
+
+def _count_mapped_primary(bam: Path) -> int:
+    out = subprocess.run(
+        ["samtools", "view", "-c", "-F", "0x904", str(bam)], check=True, capture_output=True, text=True
+    )
+    return int(out.stdout.strip() or "0")
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def mojo_engine_binary(entry: str) -> List[str]:
+    """Build (once, cached by source hash) and return argv for a longread Mojo engine.
+
+    Raises RuntimeError when no Mojo toolchain is available: callers must never
+    silently substitute the Python reference engine for the Mojo engine.
+    """
+    import hashlib
+
+    root = _repo_root()
+    lr_src = root / "longread" / "src"
+    gc_src = root / "gpu-common" / "src"
+    if not (lr_src / f"{entry}.mojo").is_file():
+        # Flat image tree (scripts/stage_flat_image_tree.sh): engine/ + src/.
+        flat = Path(__file__).resolve().parent.parent / "src"
+        lr_src = flat
+        gc_src = flat
+        root = flat.parent
+    if not (lr_src / f"{entry}.mojo").is_file():
+        raise RuntimeError(f"Mojo engine source {entry}.mojo not found; MojoLongReadAlign engine unavailable")
+    srcs = sorted(lr_src.glob("*.mojo")) + sorted(gc_src.glob("*.mojo"))
+    h = hashlib.sha256()
+    for src in srcs:
+        h.update(src.name.encode())
+        h.update(src.read_bytes())
+    target = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+    h.update(target.encode())
+    cache = Path(os.environ.get("GOLIATH_ALIGN_MOJO_CACHE", str(Path(tempfile.gettempdir()) / "goliath_align_mojo")))
+    cache.mkdir(parents=True, exist_ok=True)
+    binary = cache / f"{entry}-{h.hexdigest()[:16]}"
+    pixi = shutil.which("pixi")
+    mojo = shutil.which("mojo")
+    if pixi and (root / "pixi.toml").is_file():
+        prefix = [pixi, "run", "--manifest-path", str(root / "pixi.toml")]
+    elif mojo:
+        prefix = []
+    else:
+        raise RuntimeError("Mojo toolchain (pixi or mojo) not found; MojoLongReadAlign engine unavailable")
+    if not binary.exists():
+        cmd = prefix + ["mojo", "build"]
+        if target:
+            cmd += ["--target-accelerator", target if ":" in target else f"amdgpu:{target}"]
+        cmd += [
+            "-I", str(gc_src),
+            "-I", str(lr_src),
+            str(lr_src / f"{entry}.mojo"),
+            "-o", str(binary),
+        ]
+        subprocess.run(cmd, check=True, cwd=str(root))
+    return prefix + [str(binary)]
+
+
+def _read_kv(path: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            out[key.strip()] = val.strip()
+    return out
+
+
+def run_mojo_longread_engine(
+    *,
+    ref_path: Path,
+    contigs: List[Tuple[str, str]],
+    reads: List[Tuple[str, str, str, List[str]]],
+    device: str,
+    k: int,
+    w: int,
+) -> Tuple[List[AlignedRecord], Dict[str, str]]:
+    """Run ``longread_mapper.mojo`` and rebuild records (MM/ML tags kept verbatim)."""
+    argv0 = mojo_engine_binary("longread_mapper")
+    with tempfile.TemporaryDirectory(prefix="mojo_lr_engine_") as tmp:
+        tdir = Path(tmp)
+        reads_tsv = tdir / "reads.tsv"
+        with reads_tsv.open("w", encoding="utf-8", newline="\n") as fh:
+            for qname, seq, qual, _tags in reads:
+                fh.write(f"{qname}\t{seq}\t{qual}\n")
+        out_tsv = tdir / "aln.tsv"
+        report = tdir / "report.txt"
+        env = os.environ.copy()
+        if str(device).strip().lower() in {"amd", "hip", "rocm"} and Path("/dev/dxg").exists():
+            env.setdefault("MODULAR_DEBUG", "device-sync-mode")
+        subprocess.run(
+            argv0
+            + [
+                "-ref", str(ref_path),
+                "-reads", str(reads_tsv),
+                "-out", str(out_tsv),
+                "-report", str(report),
+                "-device", device,
+                "-k", str(k),
+                "-w", str(w),
+            ],
+            check=True,
+            env=env,
+        )
+        rows = out_tsv.read_text(encoding="utf-8").splitlines()
+        rep = _read_kv(report)
+    if len(rows) != len(reads):
+        raise RuntimeError(f"Mojo engine returned {len(rows)} rows for {len(reads)} reads")
+    names = [c for c, _ in contigs]
+    records: List[AlignedRecord] = []
+    for row, (qname, template_seq, template_qual, tags) in zip(rows, reads):
+        f = row.split("\t")
+        flag = int(f[1])
+        if flag == 4:
+            records.append(_unmapped_record(qname, template_seq, template_qual, tags))
+            continue
+        seq_fwd = template_seq.upper()
+        is_rev = bool(flag & 16)
+        base = _unmapped_record(qname, template_seq, template_qual, tags)
+        records.append(
+            AlignedRecord(
+                qname=qname,
+                flag=flag,
+                rname=names[int(f[2])],
+                pos_1based=int(f[3]),
+                mapq=int(f[4]),
+                cigar=f[5],
+                seq=reverse_complement(seq_fwd) if is_rev else seq_fwd,
+                qual=template_qual[::-1] if is_rev else template_qual,
+                tags=list(base.tags) + [f"NM:i:{int(f[6])}", f"AS:i:{int(f[7])}"],
+                is_mapped=True,
+                read_len=len(seq_fwd),
+                has_mm=base.has_mm,
+                has_ml=base.has_ml,
+            )
+        )
+    return records, rep
+
+
 def _iter_ubam_reads(
     in_bam: Path,
 ) -> Iterable[Tuple[str, str, str, List[str]]]:
@@ -627,15 +788,30 @@ def align_reads_native(
             )
         subprocess.run(["bash", "-lc", cmd], check=True)
 
-    index = MinimizerIndex.build(contigs, k=k, w=w)
     reads_iter = _iter_ubam_reads(in_bam) if in_bam is not None else _iter_fastq_reads(fq)  # type: ignore[arg-type]
+    reads = list(reads_iter)
+    quals_all: List[str] = [qual for _, _, qual, _ in reads]
 
-    records: List[AlignedRecord] = []
-    quals_all: List[str] = []
-    for qname, seq, qual, tags in reads_iter:
-        quals_all.append(qual)
-        rec = align_one_read(qname, seq, qual, tags, index)
-        records.append(rec)
+    engine_name = "mojo_longread_align"
+    engine_report: Dict[str, str] = {}
+    if mapper == "python":
+        engine_name = "python_reference"
+        engine_report = {"engine_backend": "python-reference"}
+        index = MinimizerIndex.build(contigs, k=k, w=w)
+        records = [align_one_read(qn, sq, ql, tg, index) for qn, sq, ql, tg in reads]
+    elif mapper == "minimap2":
+        engine_name = "minimap2"
+        engine_report = {"engine_backend": "minimap2"}
+        records = [_unmapped_record(qn, sq, ql, tg) for qn, sq, ql, tg in reads]
+    else:
+        records, engine_report = run_mojo_longread_engine(
+            ref_path=ref_path,
+            contigs=contigs,
+            reads=reads,
+            device=device,
+            k=k,
+            w=w,
+        )
 
     if mapper != "minimap2":
         with tempfile.TemporaryDirectory(prefix="mojo_lr_") as tmpdir:
@@ -668,15 +844,20 @@ def align_reads_native(
             subprocess.run(["samtools", "index", str(out_bam)], check=True)
 
     n_total = len(records)
-    n_mapped = sum(1 for r in records if r.is_mapped)
+    if mapper == "minimap2":
+        n_mapped = _count_mapped_primary(out_bam)
+    else:
+        n_mapped = sum(1 for r in records if r.is_mapped)
     n_mm = sum(1 for r in records if r.has_mm)
     n_ml = sum(1 for r in records if r.has_ml)
     read_lengths = [r.read_len for r in records]
     metrics: Dict[str, object] = {
         "tool": "GoliathAlign",
         "action": "sample.goliath_longread_align",
-        "engine": "mojo_longread_align",
+        "engine": engine_name,
         "device": device,
+        "engine_backend": engine_report.get("engine_backend", "unknown"),
+        "engine_report": engine_report,
         "sample_id": sample_id,
         "bam_path": str(out_bam),
         "reads_total": n_total,
@@ -726,7 +907,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("-t", "--threads", type=int, default=4)
     parser.add_argument("-k", "--kmer", type=int, default=13)
     parser.add_argument("-w", "--window", type=int, default=5)
-    parser.add_argument("--mapper", default="mojo", choices=["mojo", "minimap2", "auto"])
+    parser.add_argument("--mapper", default="mojo", choices=["mojo", "minimap2", "auto", "python"])
     parser.add_argument("--work_dir", default=None)
     ns = parser.parse_args(_normalize_single_dash_argv(raw))
 

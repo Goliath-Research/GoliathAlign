@@ -46,6 +46,22 @@ jobs:
           export PATH="$HOME/.pixi/bin:$PATH"
           pixi run mojo run -I gpu-common/src gpu-common/tests/test_align_errors.mojo
 
+      - name: Mojo long-read engine compile + smoke (CPU, CUDA and ROCm/HIP targets)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pixi/bin:$PATH"
+          # Host build + run: k-mer encode, chaining, banded CIGAR, motif histogram.
+          pixi run mojo run -I gpu-common/src -I longread/src longread/tests/test_longread_mojo.mojo
+          pixi run mojo run -I gpu-common/src -I longread/src longread/src/longread_align.mojo
+          pixi run mojo run -I gpu-common/src -I longread/src longread/src/motif_profile.mojo
+          # Engine entrypoints and GPU kernels must compile for every accelerator target.
+          for tgt in "" "--target-accelerator sm_90" "--target-accelerator amdgpu:gfx942"; do
+            for entry in longread_mapper motif_engine; do
+              pixi run mojo build $tgt -I gpu-common/src -I longread/src \
+                "longread/src/${entry}.mojo" -o "/tmp/${entry}"
+            done
+          done
+
       - name: Pyrefly
         run: |
           set -euo pipefail
@@ -56,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
-          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python${PYTHONPATH:+:$PYTHONPATH}"
+          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python:$PWD/longread/python${PYTHONPATH:+:$PYTHONPATH}"
           pixi run python -m pytest \
             gpu-common/tests \
             fq2bam-meth/tests/test_fq2bam_meth.py \
@@ -64,6 +80,7 @@ jobs:
             methylgrapher/tests/test_align_backends.py \
             methylgrapher/tests/test_align_backends_ready.py \
             giraffe/tests/test_giraffe_gaf_parity.py \
+            longread/tests \
             -q --tb=line
 
       - name: Stage flat image tree

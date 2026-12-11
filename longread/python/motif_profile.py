@@ -228,6 +228,25 @@ def evaluate_motif(
                     if frac >= meth_threshold:
                         n_meth_sites += 1
 
+    return _finalize_eval(
+        motif_u, mod_type, mod_position, rm_system, discovery_source, bg_meth_rate,
+        n_sites, n_covered, n_meth_sites, cov_sum, frac_sum,
+    )
+
+
+def _finalize_eval(
+    motif_u: str,
+    mod_type: str,
+    mod_position: int,
+    rm_system: str,
+    discovery_source: str,
+    bg_meth_rate: float,
+    n_sites: int,
+    n_covered: int,
+    n_meth_sites: int,
+    cov_sum: int,
+    frac_sum: float,
+) -> Dict[str, Any]:
     mean_meth = (frac_sum / n_covered) if n_covered > 0 else 0.0
     frac_meth = (n_meth_sites / n_covered) if n_covered > 0 else 0.0
     mean_cov = (cov_sum / n_covered) if n_covered > 0 else 0.0
@@ -311,6 +330,40 @@ def _collapse_pairwise_iupac(
     return collapsed
 
 
+def _non_n_len(m: str) -> int:
+    return sum(1 for ch in m if ch != "N")
+
+
+def _is_submotif(short_m: str, short_pos: int, long_m: str, long_pos: int) -> bool:
+    if len(short_m) >= len(long_m):
+        return False
+    for idx in range(len(long_m) - len(short_m) + 1):
+        if idx + short_pos != long_pos:
+            continue
+        sub = long_m[idx : idx + len(short_m)]
+        if all(
+            _IUPAC_SET.get(sub[j], frozenset()) <= _IUPAC_SET.get(short_m[j], frozenset())
+            for j in range(len(short_m))
+        ):
+            return True
+    return False
+
+
+def _is_redundant(
+    motif_seq: str, mpos: int, m_cnt: int, frac: float, selected_items: List[Tuple[str, int, int, float]]
+) -> bool:
+    for s_motif, s_pos, s_mcnt, s_frac in selected_items:
+        if len(s_motif) == len(motif_seq) and s_motif == motif_seq and s_pos == mpos:
+            return True
+        if _is_submotif(s_motif, s_pos, motif_seq, mpos):
+            if s_mcnt > m_cnt or s_frac > frac:
+                return True
+        if _is_submotif(motif_seq, mpos, s_motif, s_pos):
+            if s_mcnt >= 0.9 * m_cnt and s_frac >= frac - 0.02:
+                return True
+    return False
+
+
 def discover_denovo_motifs(
     context: str,
     contigs: Dict[str, str],
@@ -375,26 +428,9 @@ def discover_denovo_motifs(
     # Prefer higher methylated fraction, higher methylated count, then HIGHER specificity
     # (longer motif when it keeps the same methylated sites, e.g. CCWGG over CCWG/CWGG;
     # meanwhile GATC keeps 2-4x more sites than a single flanking 5-mer like AGATC).
-    def _non_n_len(m: str) -> int:
-        return sum(1 for ch in m if ch != "N")
-
     merged_candidates.sort(
         key=lambda x: (-(x[2] / max(1, x[3])), -x[2], -_non_n_len(x[0]), x[0])
     )
-
-    def _is_submotif(short_m: str, short_pos: int, long_m: str, long_pos: int) -> bool:
-        if len(short_m) >= len(long_m):
-            return False
-        for idx in range(len(long_m) - len(short_m) + 1):
-            if idx + short_pos != long_pos:
-                continue
-            sub = long_m[idx : idx + len(short_m)]
-            if all(
-                _IUPAC_SET.get(sub[j], frozenset()) <= _IUPAC_SET.get(short_m[j], frozenset())
-                for j in range(len(short_m))
-            ):
-                return True
-        return False
 
     selected_items: List[Tuple[str, int, int, float]] = []
     results: List[Dict[str, Any]] = []
@@ -504,6 +540,206 @@ def discover_denovo_motifs(
     return results
 
 
+class MojoMotifEngine:
+    """Runs ``longread/src/motif_engine.mojo`` for one context's site calls.
+
+    All genome scans, per-site methylation accumulation and window histograms
+    execute in Mojo; this class only writes inputs and parses outputs.
+    """
+
+    def __init__(
+        self,
+        *,
+        ref_path: Path,
+        contigs: Dict[str, str],
+        calls_by_contig: Dict[str, Dict[Tuple[int, str], Tuple[int, int]]],
+        device: str,
+        meth_threshold: float,
+        work_dir: Path,
+    ) -> None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from longread_align import mojo_engine_binary
+
+        self.argv0 = mojo_engine_binary("motif_engine")
+        self.ref_path = ref_path
+        self.device = device
+        self.meth_threshold = meth_threshold
+        self.work_dir = work_dir
+        self.report: Dict[str, str] = {}
+        self.calls = 0
+        names = list(contigs.keys())
+        self.sites_path = work_dir / "sites.tsv"
+        with self.sites_path.open("w", encoding="utf-8", newline="\n") as fh:
+            for ci, cname in enumerate(names):
+                for (pos, strand), (mc, uc) in calls_by_contig.get(cname, {}).items():
+                    fh.write(f"{ci}\t{pos}\t{1 if strand == '-' else 0}\t{mc}\t{uc}\n")
+
+    def run(self, jobs: List[str]) -> List[List[str]]:
+        import struct
+        import subprocess
+
+        self.calls += 1
+        jobs_path = self.work_dir / f"jobs{self.calls}.tsv"
+        out_path = self.work_dir / f"out{self.calls}.tsv"
+        rep_path = self.work_dir / f"report{self.calls}.txt"
+        jobs_path.write_text("".join(j + "\n" for j in jobs), encoding="utf-8")
+        subprocess.run(
+            self.argv0
+            + [
+                "-ref", str(self.ref_path),
+                "-sites", str(self.sites_path),
+                "-jobs", str(jobs_path),
+                "-out", str(out_path),
+                "-report", str(rep_path),
+                "-device", self.device,
+                "-threshold", repr(float(self.meth_threshold)),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        for line in rep_path.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                self.report[k] = v
+        rows = [r.split("\t") for r in out_path.read_text(encoding="utf-8").splitlines() if r]
+        for r in rows:
+            if r[0] == "E":
+                r[6] = repr(struct.unpack("<d", struct.pack("<Q", int(r[6])))[0])
+        return rows
+
+    def evaluate_many(
+        self, specs: List[Tuple[str, str, int, str, str, float]], pre_jobs: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """specs: (motif, mod_type, mod_position, rm_system, source, bg_rate)."""
+        if not specs:
+            return []
+        jobs = list(pre_jobs or [])
+        first = len(jobs)
+        jobs += [f"E\t{m.upper()}\t{pos}" for m, _, pos, _, _, _ in specs]
+        rows = {int(r[1]): r for r in self.run(jobs) if r[0] == "E"}
+        out: List[Dict[str, Any]] = []
+        for i, (m, mod_type, pos, rm, src, bg) in enumerate(specs):
+            r = rows[first + i]
+            out.append(
+                _finalize_eval(
+                    m.upper(), mod_type, pos, rm, src, bg,
+                    int(r[2]), int(r[3]), int(r[4]), int(r[5]), float(r[6]),
+                )
+            )
+        return out
+
+    def window_counts(self, specs: List[Tuple[int, int, int, int, str, bool]], pre_jobs: Optional[List[str]] = None) -> List[List[Tuple[str, int, int]]]:
+        jobs = list(pre_jobs or [])
+        first = len(jobs)
+        jobs += [f"W\t{l}\t{r}\t{p}\t{s}\t{t}\t{1 if x else 0}" for l, r, p, s, t, x in specs]
+        res: List[List[Tuple[str, int, int]]] = [[] for _ in specs]
+        for row in self.run(jobs):
+            if row[0] == "W":
+                res[int(row[1]) - first].append((row[2], int(row[3]), int(row[4])))
+        return res
+
+
+def discover_denovo_motifs_mojo(
+    context: str,
+    contigs: Dict[str, str],
+    calls_by_contig: Dict[str, Dict[Tuple[int, str], Tuple[int, int]]],
+    engine: MojoMotifEngine,
+    *,
+    meth_threshold: float = 0.5,
+    min_motif_sites: int = 3,
+    min_motif_fraction: float = 0.5,
+) -> List[Dict[str, Any]]:
+    """Mojo-engine twin of :func:`discover_denovo_motifs` (same selection rules)."""
+    target_base = _CONTEXT_TARGET_BASE.get(context)
+    if target_base is None:
+        return []
+    total_covered = 0
+    total_meth = 0
+    for cname, calls in calls_by_contig.items():
+        seq_len = len(contigs.get(cname, ""))
+        for (pos_1b, _strand), (mc, uc) in calls.items():
+            tot = mc + uc
+            if tot <= 0 or pos_1b < 1 or pos_1b > seq_len:
+                continue
+            total_covered += 1
+            if (mc / tot) >= meth_threshold:
+                total_meth += 1
+    if total_meth < min_motif_sites or total_covered == 0:
+        return []
+    bg_rate = total_meth / total_covered
+
+    w_specs: List[Tuple[int, int, int, int, str, bool]] = []
+    w_meta: List[int] = []
+    for k in (4, 5, 6):
+        for offset_0 in range(k):
+            w_specs.append((offset_0, k - 1 - offset_0, k, 0, target_base, False))
+            w_meta.append(offset_0)
+    exact_candidates: List[Tuple[str, int, int, int]] = []
+    for offset_0, bins in zip(w_meta, engine.window_counts(w_specs)):
+        for motif_seq, m_cnt, tot_cnt in bins:
+            if m_cnt >= min_motif_sites and tot_cnt >= min_motif_sites:
+                frac = m_cnt / tot_cnt
+                if frac >= min_motif_fraction and frac > bg_rate + 0.15:
+                    exact_candidates.append((motif_seq, offset_0 + 1, m_cnt, tot_cnt))
+
+    merged_candidates = _collapse_pairwise_iupac(
+        exact_candidates,
+        min_motif_fraction=min_motif_fraction,
+        min_motif_sites=min_motif_sites,
+    )
+    merged_candidates.sort(
+        key=lambda x: (-(x[2] / max(1, x[3])), -x[2], -_non_n_len(x[0]), x[0])
+    )
+    # Evaluate every candidate in one Mojo pass; selection below is sequential
+    # exactly like the reference, so results are identical.
+    evals = engine.evaluate_many(
+        [(m, context, pos, "", "denovo_type_ii", bg_rate) for m, pos, _, _ in merged_candidates]
+    )
+    selected_items: List[Tuple[str, int, int, float]] = []
+    results: List[Dict[str, Any]] = []
+    for (motif_seq, mpos, m_cnt, tot_cnt), ev in zip(merged_candidates, evals):
+        frac = m_cnt / max(1, tot_cnt)
+        if _is_redundant(motif_seq, mpos, m_cnt, frac, selected_items):
+            continue
+        if (
+            ev["n_methylated_sites"] >= min_motif_sites
+            and ev["fraction_methylated_sites"] >= min_motif_fraction
+            and ev["enrichment_score"] >= 2.0
+        ):
+            selected_items.append((motif_seq, mpos, ev["n_methylated_sites"], ev["fraction_methylated_sites"]))
+            results.append(ev)
+
+    x_jobs = [f"X\t{s_motif}\t{s_pos}" for s_motif, s_pos, _, _ in selected_items]
+    b_specs: List[Tuple[int, int, int, int, str, bool]] = []
+    b_meta: List[int] = []
+    for spacer in range(4, 9):
+        total_len = 6 + spacer
+        for mod_off0 in (0, 1, 2):
+            b_specs.append((mod_off0, total_len - 1 - mod_off0, 3, 3, target_base, True))
+            b_meta.append(mod_off0)
+    bipartite_candidates: List[Tuple[str, int, int, int]] = []
+    for mod_off0, bins in zip(b_meta, engine.window_counts(b_specs, pre_jobs=x_jobs)):
+        for bmotif, m_cnt, tot_cnt in bins:
+            if m_cnt >= min_motif_sites and tot_cnt >= min_motif_sites:
+                frac = m_cnt / tot_cnt
+                if frac >= min_motif_fraction and frac > bg_rate + 0.15:
+                    bipartite_candidates.append((bmotif, mod_off0 + 1, m_cnt, tot_cnt))
+    bipartite_candidates.sort(key=lambda x: (-(x[2] / max(1, x[3])), -x[2], x[0]))
+    todo = [
+        (bmotif, mpos)
+        for bmotif, mpos, _, _ in bipartite_candidates[:16]
+        if not any(s_motif in bmotif[:3] for s_motif, _, _, _ in selected_items)
+    ]
+    for ev in engine.evaluate_many([(m, context, pos, "", "denovo_type_i", bg_rate) for m, pos in todo]):
+        if (
+            ev["n_methylated_sites"] >= min_motif_sites
+            and ev["fraction_methylated_sites"] >= min_motif_fraction
+            and ev["enrichment_score"] >= 2.0
+        ):
+            results.append(ev)
+    return results
+
+
 def profile_sample_motifs(
     *,
     sample_dir: Path,
@@ -517,13 +753,19 @@ def profile_sample_motifs(
     meth_threshold: float = 0.5,
     min_motif_sites: int = 3,
     min_motif_fraction: float = 0.5,
+    engine: str = "mojo",
 ) -> Dict[str, Any]:
+    if engine not in {"mojo", "python"}:
+        raise ValueError("engine must be 'mojo' or 'python'")
     dest_dir = out_dir if out_dir is not None else sample_dir
     dest_dir.mkdir(parents=True, exist_ok=True)
     contigs = load_fasta_contigs(ref_path)
 
     known_specs = load_known_motifs_tsv(known_motifs_path) if known_motifs_path else []
     merged_by_id: Dict[str, Dict[str, Any]] = {}
+    engine_report: Dict[str, str] = (
+        {"engine_backend": "python-reference"} if engine == "python" else {"engine_backend": "mojo-cpu-not-run"}
+    )
 
     for ctx in contexts:
         calls_by_contig: Dict[str, Dict[Tuple[int, str], Tuple[int, int]]] = {}
@@ -531,6 +773,37 @@ def profile_sample_motifs(
             calls_by_contig[cname] = load_site_calls(
                 sample_dir, cname, ctx, min_cov=min_cov
             )
+
+        if engine == "mojo":
+            import tempfile
+
+            with tempfile.TemporaryDirectory(prefix="mojo_motif_") as tmp:
+                eng = MojoMotifEngine(
+                    ref_path=ref_path,
+                    contigs=contigs,
+                    calls_by_contig=calls_by_contig,
+                    device=device,
+                    meth_threshold=meth_threshold,
+                    work_dir=Path(tmp),
+                )
+                known_ctx = [ks for ks in known_specs if ks.mod_type == ctx]
+                for ev in eng.evaluate_many(
+                    [(ks.motif, ks.mod_type, ks.mod_position, ks.rm_system, "known", 0.05) for ks in known_ctx]
+                ):
+                    merged_by_id[ev["feature_id"]] = ev
+                for dv in discover_denovo_motifs_mojo(
+                    ctx,
+                    contigs,
+                    calls_by_contig,
+                    eng,
+                    meth_threshold=meth_threshold,
+                    min_motif_sites=min_motif_sites,
+                    min_motif_fraction=min_motif_fraction,
+                ):
+                    merged_by_id.setdefault(dv["feature_id"], dv)
+                if eng.report:
+                    engine_report = dict(eng.report)
+            continue
 
         # Known motifs for this context
         for ks in known_specs:
@@ -610,6 +883,9 @@ def profile_sample_motifs(
         "action": "sample.goliath_motif_profile",
         "sample_id": sample_id,
         "device": device,
+        "engine": "mojo_motif_profile" if engine == "mojo" else "python_reference",
+        "engine_backend": engine_report.get("engine_backend", "unknown"),
+        "engine_report": engine_report,
         "contexts": list(contexts),
         "n_motifs": len(motifs_list),
         "motifs_h5": h5_written,
@@ -643,6 +919,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--meth_threshold", type=float, default=0.5)
     parser.add_argument("--min_motif_sites", type=int, default=3)
     parser.add_argument("--min_motif_fraction", type=float, default=0.5)
+    parser.add_argument("--engine", default="mojo", choices=["mojo", "python"])
     ns = parser.parse_args(_normalize_single_dash_argv(raw))
 
     contexts = [c.strip() for c in ns.contexts.split(",") if c.strip()]
@@ -658,6 +935,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         meth_threshold=ns.meth_threshold,
         min_motif_sites=ns.min_motif_sites,
         min_motif_fraction=ns.min_motif_fraction,
+        engine=ns.engine,
     )
     return 0
 

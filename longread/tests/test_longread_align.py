@@ -204,10 +204,29 @@ def test_mojo_longread_align_ubam_preserves_mm_ml_strands(tmp_path: Path) -> Non
     metrics = json.loads((out_bam.parent / "TST-0000-0001.alignment_metrics.json").read_text(encoding="utf-8"))
     assert metrics["tool"] == "GoliathAlign"
     assert metrics["engine"] == "mojo_longread_align"
+    # Honest backend: the Mojo engine actually ran (never a silent Python fallback).
+    assert metrics["engine_backend"] in {"mojo-cpu", "mojo-cuda", "mojo-rocm"}
+    assert metrics["engine_report"]["align_stage"] == "mojo-host"
     assert metrics["reads_total"] == 4
     assert metrics["reads_mapped"] == 3
     assert metrics["mm_tag_reads"] == 3
     assert (qc_dir / "alignment_summary.json").is_file()
+
+    # Mojo engine output must be record-for-record identical to the Python reference.
+    py_bam = tmp_path / "py" / "TST-0000-0001.bam"
+    rc_py = cli_main(
+        [
+            "MojoLongReadAlign", "-in_bam", str(ubam), "-ref", str(ref), "-out_bam", str(py_bam),
+            "-sample_id", "TST-0000-0001", "-device", "cpu", "-k", "11", "-w", "3", "-mapper", "python",
+        ]
+    )
+    assert rc_py == 0
+
+    def _rows(path: Path) -> list[str]:
+        with pysam.AlignmentFile(str(path), "rb", check_sq=False) as fh:
+            return [r.to_string() for r in fh]
+
+    assert _rows(out_bam) == _rows(py_bam)
 
 
 def test_mojo_longread_align_fastq_input(tmp_path: Path) -> None:

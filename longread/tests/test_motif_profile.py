@@ -157,6 +157,7 @@ def test_mojo_motif_profile_discovers_type_i_and_type_ii_motifs(tmp_path: Path) 
     summary = json.loads(summary_out.read_text(encoding="utf-8"))
     assert summary["schema_name"] == "goliath_align.motif_profile"
     assert summary["n_motifs"] >= 2
+    assert summary["engine"] == "mojo_motif_profile"
 
     # Run de novo discovery WITHOUT known_motifs TSV and confirm GATC + CCWGG are still discovered!
     denovo_dir = tmp_path / "denovo_out"
@@ -182,3 +183,30 @@ def test_mojo_motif_profile_discovers_type_i_and_type_ii_motifs(tmp_path: Path) 
     denovo_ids = {m["feature_id"] for m in denovo_summary["motifs"]}
     assert "m6A:GATC:2" in denovo_ids
     assert "5mC:CCWGG:2" in denovo_ids
+
+    # Mojo engine must match the Python reference engine exactly.
+    py_dir = tmp_path / "denovo_py"
+    rc3 = cli_main(
+        [
+            "MojoMotifProfile",
+            "-sample_dir",
+            str(sample_dir),
+            "-ref",
+            str(ref),
+            "-sample_id",
+            "TST-0000-0001",
+            "-out_dir",
+            str(py_dir),
+            "-contexts",
+            "m6A,5mC",
+            "-device",
+            "cpu",
+            "-engine",
+            "python",
+        ]
+    )
+    assert rc3 == 0
+    py_summary = json.loads((py_dir / "TST-0000-0001.motifs_summary.json").read_text(encoding="utf-8"))
+    assert py_summary["engine"] == "python_reference"
+    assert denovo_summary["engine"] == "mojo_motif_profile"
+    assert denovo_summary["motifs"] == py_summary["motifs"]
