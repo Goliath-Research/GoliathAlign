@@ -11,7 +11,12 @@ if TYPE_CHECKING:
     # Runtime replaces this module in sys.modules. Give the checker the same exports.
     # Star-import skips leading underscores; callers also use these helpers.
     from fq2bam_meth import *  # noqa: F403
-    from fq2bam_meth import _parse_flagstat, _parse_samtools_stats
+    from fq2bam_meth import (
+        _mojo_target_accelerator_args,
+        _parse_flagstat,
+        _parse_samtools_stats,
+        _should_use_wsl_rocm_sync,
+    )
 else:
     _impl = _load_sibling('fq2bam_meth', 'fq2bam-meth/python/fq2bam_meth.py')
     # Identity swap so monkeypatch / ``is`` checks hit the real implementation.
