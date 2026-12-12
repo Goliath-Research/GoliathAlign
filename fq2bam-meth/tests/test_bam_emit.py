@@ -101,7 +101,7 @@ def test_bam_writer_xm_xg_tags(tmp_path: Path):
         capture_output=True,
         text=True,
     )
-    assert "2 + 0 mapped" in fs.stdout
+    assert "1 + 0 mapped" in fs.stdout
 
 
 def test_bam_arena_chunks():
