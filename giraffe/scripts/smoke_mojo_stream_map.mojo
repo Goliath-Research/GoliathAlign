@@ -15,6 +15,19 @@ def main() raises:
     var tmp = Python.import_module("tempfile")
     var td = String(tmp.mkdtemp(prefix="mojo_stream_"))
     os_mod.environ["MOJO_ALIGN_SEGMENTS_CACHE"] = td
+    var pathlib = Python.import_module("pathlib")
+    var sys_mod = Python.import_module("sys")
+    var builtins = Python.import_module("builtins")
+    var fixture = pathlib.Path(root)
+    var repo = fixture.parents[3]
+    _ = sys_mod.path.insert(0, builtins.str(repo / "giraffe" / "python"))
+    _ = sys_mod.path.insert(0, builtins.str(repo / "methylgrapher"))
+    var segment_pack = Python.import_module("segment_pack")
+    var gbz_path = gbz_toy + "/toy.wl.C2T.giraffe.gbz"
+    var pack_out = td + "/toy.wl.C2T.giraffe.gbz.mojo_segments"
+    _ = segment_pack.build_dense_pack_from_gfa(
+        gbz_toy + "/toy.wl.gfa", pack_out, source_gbz=gbz_path
+    )
     os_mod.environ["METHYLGRAPHER_GPU_REQUIRE"] = "0"
     os_mod.environ["METHYLGRAPHER_PROFILE_STAGES"] = "1"
     os_mod.environ["MOJO_ALIGN_READ_BATCH"] = "8"
@@ -32,7 +45,6 @@ def main() raises:
         "cpu",
     )
     print("smoke_mojo_stream_map records=", n, " gaf=", out_gaf)
-    var builtins = Python.import_module("builtins")
     var fh = builtins.open(out_gaf, "r")
     var body = String(fh.read())
     fh.close()
