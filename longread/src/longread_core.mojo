@@ -4,6 +4,7 @@
 # longread/tests/test_longread_align.py and on real E. coli Nanopore reads).
 
 from std.collections import Dict, List
+from std.memory import Pointer
 
 from longread_align import INVALID_KMER
 
@@ -69,19 +70,27 @@ def minimizers_from_codes(
         if have:
             out.append(Minimizer(best_h, best_p))
         return out^
+    # O(n) monotonic deque preserving exact leftmost-minimum tie-breaking
+    # (pop strictly > from back so earlier equal hashes stay ahead at head).
+    var dq = List[Int](length=n_kmers, fill=0)
+    var head = 0
+    var tail = 0
     var last_pos = -1
-    for i in range(n_kmers - win + 1):
-        var have = False
-        var best_h: UInt64 = 0
-        var best_p = -1
-        for j in range(i, i + win):
-            if valid[j] and (not have or hashes[j] < best_h):
-                have = True
-                best_h = hashes[j]
-                best_p = j
-        if have and best_p != last_pos:
-            out.append(Minimizer(best_h, best_p))
-            last_pos = best_p
+    for p in range(n_kmers):
+        if valid[p]:
+            var hp = hashes[p]
+            while tail > head and hashes[dq[tail - 1]] > hp:
+                tail -= 1
+            dq[tail] = p
+            tail += 1
+        var min_keep = p - win + 1
+        while tail > head and dq[head] < min_keep:
+            head += 1
+        if p >= win - 1 and tail > head:
+            var best_p = dq[head]
+            if best_p != last_pos:
+                out.append(Minimizer(hashes[best_p], best_p))
+                last_pos = best_p
     return out^
 
 struct MinimizerIndex(Movable):
@@ -255,9 +264,19 @@ struct EditResult(Movable):
 def _slices_equal(q: List[UInt8], qs: Int, qn: Int, r: List[UInt8], rs: Int, rn: Int) -> Bool:
     if qn != rn:
         return False
-    for i in range(qn):
-        if q[qs + i] != r[rs + i]:
+    if qn == 0:
+        return True
+    var qp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q.unsafe_ptr()) + qs)
+    var rp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(r.unsafe_ptr()) + rs)
+    var i = 0
+    while i + 32 <= qn:
+        if not qp.unsafe_load[width=32](i).eq(rp.unsafe_load[width=32](i)).reduce_and():
             return False
+        i += 32
+    while i < qn:
+        if qp[unsafe_offset=i] != rp[unsafe_offset=i]:
+            return False
+        i += 1
     return True
 
 def banded_edit_cigar(
@@ -450,11 +469,28 @@ struct AlignOut(Copyable, Movable):
 
 def reverse_complement_bytes(seq: List[UInt8]) -> List[UInt8]:
     """Python ``str.translate(ACGTNacgtn -> TGCANtgcan)[::-1]``."""
-    var out = List[UInt8]()
-    out.reserve(len(seq))
-    var i = len(seq) - 1
-    while i >= 0:
-        var b = seq[i]
+    var n = len(seq)
+    var out = List[UInt8](length=n, fill=UInt8(0))
+    if n == 0:
+        return out^
+    for k in range(n):
+        out[k] = seq[n - 1 - k]
+    var op = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var i = 0
+    while i + 32 <= n:
+        var v = op.unsafe_load[width=32](i)
+        var r = v.eq(65).select(SIMD[DType.uint8, 32](84), v)
+        r = v.eq(84).select(SIMD[DType.uint8, 32](65), r)
+        r = v.eq(67).select(SIMD[DType.uint8, 32](71), r)
+        r = v.eq(71).select(SIMD[DType.uint8, 32](67), r)
+        r = v.eq(97).select(SIMD[DType.uint8, 32](116), r)
+        r = v.eq(116).select(SIMD[DType.uint8, 32](97), r)
+        r = v.eq(99).select(SIMD[DType.uint8, 32](103), r)
+        r = v.eq(103).select(SIMD[DType.uint8, 32](99), r)
+        op.unsafe_store[width=32](i, r)
+        i += 32
+    while i < n:
+        var b = out[i]
         if b == 65:
             b = 84
         elif b == 84:
@@ -471,8 +507,8 @@ def reverse_complement_bytes(seq: List[UInt8]) -> List[UInt8]:
             b = 103
         elif b == 103:
             b = 99
-        out.append(b)
-        i -= 1
+        out[i] = b
+        i += 1
     return out^
 
 def align_one_read(

@@ -11,15 +11,20 @@
 # Sites TSV: contig_idx \t pos_1based \t strand(0='+',1='-') \t mC \t uC,
 # in the Python loader's dict order (deduplicated).
 
+from max.algorithm import parallelize
 from std.collections import List
-from std.memory import bitcast
+from std.memory import Pointer, bitcast
 from std.sys import argv
 from std.time import perf_counter_ns
 
 from gpu_device import select_device
 from gpu_kernels import probe_device_context
 from longread_mapper import load_fasta
-from motif_profile import accumulate_kmer_meth_device, is_gpu_backend
+from motif_profile import (
+    accumulate_kmer_meth_batch_device,
+    accumulate_kmer_meth_device,
+    is_gpu_backend,
+)
 
 
 @always_inline
@@ -254,19 +259,49 @@ def _code_to_string(code: Int, pre: Int, suf: Int, spacer: Int) -> String:
     return String(unsafe_from_utf8=Span(out))
 
 
-def window_hist(
+def _eval_readonly(
+    motif: List[UInt8], mod_pos: Int, seqs: List[List[UInt8]], sites: Sites, thr: Float64
+) -> EvalStats:
+    var st = EvalStats()
+    var m_len = len(motif)
+    var fm = List[UInt8]()
+    for b in motif:
+        fm.append(iupac_mask(b))
+    var rc = rc_iupac(motif)
+    var rm = List[UInt8]()
+    for b in rc:
+        rm.append(iupac_mask(b))
+    var rc_off = m_len - mod_pos
+    for c in range(len(seqs)):
+        ref seq = seqs[c]
+        var L = len(seq)
+        if L < m_len:
+            continue
+        for s in range(L - m_len + 1):
+            if _match_at(seq, s, fm):
+                var p = s + mod_pos
+                var idx = Int(sites.lookup[c][(p - 1) * 2 + 0]) if p >= 1 and p <= L else -1
+                _visit(st, sites, idx, thr)
+        for s in range(L - m_len + 1):
+            if _match_at(seq, s, rm):
+                var p = s + rc_off + 1
+                var idx = Int(sites.lookup[c][(p - 1) * 2 + 1]) if p >= 1 and p <= L else -1
+                _visit(st, sites, idx, thr)
+    return st^
+
+
+def _window_extract(
     left: Int, right: Int, pre: Int, suf: Int, target: UInt8, exclude_explained: Bool,
     seqs: List[List[UInt8]], sites: Sites, thr: Float64,
-    resolved: String, backend: String, mut out: String, job: Int,
-) raises:
-    """Python discover_denovo_motifs window counting; bins in first-appearance order."""
+    mut codes: List[Int32], mut meth: List[UInt32], mut order: List[Int],
+):
+    """Extract window histogram codes + meth flags (CPU preparation step)."""
     var wlen = left + right + 1
-    var spacer = wlen - pre - suf
     var n_bins = 1 << (2 * (pre + suf))
-    var codes = List[Int32]()
-    var meth = List[UInt32]()
+    codes = List[Int32]()
+    meth = List[UInt32]()
+    order = List[Int]()
     var first = List[Int](length=n_bins, fill=-1)
-    var order = List[Int]()
     var win = List[UInt8](length=wlen, fill=0)
     for i in range(len(sites.pos)):
         var c = sites.contig[i]
@@ -290,7 +325,6 @@ def window_hist(
             if idx - right < 0 or idx + left >= len(seq):
                 ok = False
             else:
-                # reverse complement of seq[idx-right .. idx+left]
                 for t in range(wlen):
                     var b = seq[idx + left - t]
                     var r: UInt8 = b
@@ -317,12 +351,39 @@ def window_hist(
         if first[code] < 0:
             first[code] = len(codes) - 1
             order.append(code)
+
+
+def window_hist(
+    left: Int, right: Int, pre: Int, suf: Int, target: UInt8, exclude_explained: Bool,
+    seqs: List[List[UInt8]], sites: Sites, thr: Float64,
+    resolved: String, backend: String, mut out_buf: List[UInt8], job: Int,
+) raises:
+    """Python discover_denovo_motifs window counting; bins in first-appearance order."""
+    var wlen = left + right + 1
+    var spacer = wlen - pre - suf
+    var n_bins = 1 << (2 * (pre + suf))
+    var codes = List[Int32]()
+    var meth = List[UInt32]()
+    var order = List[Int]()
+    _window_extract(
+        left, right, pre, suf, target, exclude_explained, seqs, sites, thr, codes, meth, order
+    )
     var mc = List[UInt32]()
     var tc = List[UInt32]()
     accumulate_kmer_meth_device(resolved, backend, codes, meth, n_bins, mc, tc)
     for code in order:
-        out += "W\t" + String(job) + "\t" + _code_to_string(code, pre, suf, spacer)
-        out += "\t" + String(Int(mc[code])) + "\t" + String(Int(tc[code])) + "\n"
+        var line = (
+            "W\t"
+            + String(job)
+            + "\t"
+            + _code_to_string(code, pre, suf, spacer)
+            + "\t"
+            + String(Int(mc[code]))
+            + "\t"
+            + String(Int(tc[code]))
+            + "\n"
+        )
+        out_buf.extend(line.as_bytes())
 
 
 def _flag_value(args: List[String], name: String, default: String) -> String:
@@ -357,13 +418,23 @@ def main() raises:
     var resolved = select_device(device)
     var backend = probe_device_context(resolved)
     var dl = device.lower()
-    if (dl == "nvidia" or dl == "cuda" or dl == "amd" or dl == "hip" or dl == "rocm") and not is_gpu_backend(backend):
+    if (
+        dl == "nvidia"
+        or dl == "cuda"
+        or dl == "amd"
+        or dl == "hip"
+        or dl == "rocm"
+        or dl == "apple"
+        or dl == "metal"
+    ) and not is_gpu_backend(backend):
         raise Error("device=" + device + " requested but DeviceContext backend is " + backend + " (no silent CPU fallback)")
     var engine_backend = String("mojo-cpu")
     if backend.startswith("devicecontext-cuda"):
         engine_backend = String("mojo-cuda")
     elif backend.startswith("devicecontext-hip"):
         engine_backend = String("mojo-rocm")
+    elif backend.startswith("devicecontext-metal"):
+        engine_backend = String("mojo-metal")
 
     var names = List[String]()
     var seqs = List[List[UInt8]]()
@@ -374,10 +445,13 @@ def main() raises:
     var jobs_text: String
     with open(jobs_path, "r") as f:
         jobs_text = f.read()
-    var out = String()
-    var job = 0
-    var n_e = 0
-    var n_w = 0
+
+    # Parse all jobs first so read-only E bursts run in parallel and W bursts
+    # reuse a single DeviceContext.
+    var job_ops = List[String]()
+    var job_motifs = List[List[UInt8]]()
+    var job_mpos = List[Int]()
+    var w_params = List[List[Int]]()  # [left, right, pre, suf, target_byte, excl]
     for line_ref in jobs_text.split("\n"):
         var line = String(line_ref)
         if line == "":
@@ -385,24 +459,161 @@ def main() raises:
         var parts = line.split("\t")
         var op = String(parts[0])
         if op == "E" or op == "X":
-            var motif = _to_bytes(String(parts[1]))
-            var mpos = Int(String(parts[2]))
-            var st = evaluate(motif, mpos, seqs, sites, thr, op == "X")
-            if op == "E":
-                n_e += 1
-                var bits = bitcast[DType.uint64](st.frac_sum)
-                out += "E\t" + String(job) + "\t" + String(st.n_sites) + "\t" + String(st.n_cov)
-                out += "\t" + String(st.n_meth) + "\t" + String(st.cov_sum) + "\t" + String(bits) + "\n"
+            job_ops.append(op)
+            job_motifs.append(_to_bytes(String(parts[1])))
+            job_mpos.append(Int(String(parts[2])))
+            w_params.append(List[Int]())
         elif op == "W":
-            n_w += 1
-            var target = _to_bytes(String(parts[5]))[0]
-            window_hist(
-                Int(String(parts[1])), Int(String(parts[2])), Int(String(parts[3])), Int(String(parts[4])),
-                target, String(parts[6]) == "1", seqs, sites, thr, resolved, backend, out, job,
-            )
+            job_ops.append(op)
+            job_motifs.append(List[UInt8]())
+            job_mpos.append(0)
+            var wp = List[Int]()
+            wp.append(Int(String(parts[1])))
+            wp.append(Int(String(parts[2])))
+            wp.append(Int(String(parts[3])))
+            wp.append(Int(String(parts[4])))
+            wp.append(Int(_to_bytes(String(parts[5]))[0]))
+            wp.append(1 if String(parts[6]) == "1" else 0)
+            w_params.append(wp^)
         else:
             raise Error("unknown motif_engine job op: " + op)
-        job += 1
+
+    var n_jobs = len(job_ops)
+    var out_buf = List[UInt8]()
+    var n_e = 0
+    var n_w = 0
+    var seqs_addr = Int(Pointer(to=seqs))
+    var sites_addr = Int(Pointer(to=sites))
+    var j_idx = 0
+    while j_idx < n_jobs:
+        if job_ops[j_idx] == "E":
+            var end_e = j_idx + 1
+            while end_e < n_jobs and job_ops[end_e] == "E":
+                end_e += 1
+            var cnt_e = end_e - j_idx
+            n_e += cnt_e
+            if cnt_e > 1:
+                var estats = List[EvalStats]()
+                for _ in range(cnt_e):
+                    estats.append(EvalStats())
+                var motifs_addr = Int(Pointer(to=job_motifs))
+                var mpos_addr = Int(Pointer(to=job_mpos))
+                var base_j = j_idx
+
+                def eval_worker(off_i: Int) {
+                    imm motifs_addr,
+                    imm mpos_addr,
+                    imm seqs_addr,
+                    imm sites_addr,
+                    imm base_j,
+                    imm thr,
+                    mut estats,
+                }:
+                    var motifs_p = Pointer[List[List[UInt8]], ImmAnyOrigin](unsafe_from_address=motifs_addr)
+                    var mpos_p = Pointer[List[Int], ImmAnyOrigin](unsafe_from_address=mpos_addr)
+                    var seqs_p = Pointer[List[List[UInt8]], ImmAnyOrigin](unsafe_from_address=seqs_addr)
+                    var sites_p = Pointer[Sites, ImmAnyOrigin](unsafe_from_address=sites_addr)
+                    var ji = base_j + off_i
+                    estats[off_i] = _eval_readonly(
+                        motifs_p[][ji],
+                        mpos_p[][ji],
+                        seqs_p[],
+                        sites_p[],
+                        thr,
+                    )
+
+                parallelize(eval_worker, cnt_e)
+                _ = (len(job_motifs), len(job_mpos), len(seqs), len(sites.pos))
+                for off_i in range(cnt_e):
+                    var ji = j_idx + off_i
+                    ref st = estats[off_i]
+                    var bits = bitcast[DType.uint64](st.frac_sum)
+                    var row = (
+                        "E\t"
+                        + String(ji)
+                        + "\t"
+                        + String(st.n_sites)
+                        + "\t"
+                        + String(st.n_cov)
+                        + "\t"
+                        + String(st.n_meth)
+                        + "\t"
+                        + String(st.cov_sum)
+                        + "\t"
+                        + String(bits)
+                        + "\n"
+                    )
+                    out_buf.extend(row.as_bytes())
+            else:
+                var st = _eval_readonly(
+                    job_motifs[j_idx], job_mpos[j_idx], seqs, sites, thr
+                )
+                var bits = bitcast[DType.uint64](st.frac_sum)
+                var row = (
+                    "E\t"
+                    + String(j_idx)
+                    + "\t"
+                    + String(st.n_sites)
+                    + "\t"
+                    + String(st.n_cov)
+                    + "\t"
+                    + String(st.n_meth)
+                    + "\t"
+                    + String(st.cov_sum)
+                    + "\t"
+                    + String(bits)
+                    + "\n"
+                )
+                out_buf.extend(row.as_bytes())
+            j_idx = end_e
+        elif job_ops[j_idx] == "X":
+            _ = evaluate(job_motifs[j_idx], job_mpos[j_idx], seqs, sites, thr, True)
+            j_idx += 1
+        else:
+            # Batch consecutive W jobs so GPU DeviceContext opens once.
+            var end_w = j_idx + 1
+            while end_w < n_jobs and job_ops[end_w] == "W":
+                end_w += 1
+            var cnt_w = end_w - j_idx
+            n_w += cnt_w
+            var codes_b = List[List[Int32]]()
+            var meth_b = List[List[UInt32]]()
+            var orders_b = List[List[Int]]()
+            var bins_b = List[Int]()
+            for off_w in range(cnt_w):
+                ref wp = w_params[j_idx + off_w]
+                var left = wp[0]; var right = wp[1]; var pre = wp[2]; var suf = wp[3]
+                var target = UInt8(wp[4]); var excl = wp[5] == 1
+                var c = List[Int32](); var m = List[UInt32](); var o = List[Int]()
+                _window_extract(left, right, pre, suf, target, excl, seqs, sites, thr, c, m, o)
+                codes_b.append(c^)
+                meth_b.append(m^)
+                orders_b.append(o^)
+                bins_b.append(1 << (2 * (pre + suf)))
+            var out_mc = List[List[UInt32]]()
+            var out_tc = List[List[UInt32]]()
+            accumulate_kmer_meth_batch_device(
+                resolved, backend, codes_b, meth_b, bins_b, out_mc, out_tc
+            )
+            for off_w in range(cnt_w):
+                var ji = j_idx + off_w
+                ref wp = w_params[ji]
+                var spacer = (wp[0] + wp[1] + 1) - wp[2] - wp[3]
+                for code in orders_b[off_w]:
+                    var row = (
+                        "W\t"
+                        + String(ji)
+                        + "\t"
+                        + _code_to_string(code, wp[2], wp[3], spacer)
+                        + "\t"
+                        + String(Int(out_mc[off_w][code]))
+                        + "\t"
+                        + String(Int(out_tc[off_w][code]))
+                        + "\n"
+                    )
+                    out_buf.extend(row.as_bytes())
+            j_idx = end_w
+    var out = String(unsafe_from_utf8=Span(out_buf))
     var t_jobs = perf_counter_ns()
     with open(out_path, "w") as f:
         f.write(out)

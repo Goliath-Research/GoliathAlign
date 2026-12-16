@@ -9,7 +9,9 @@
 #   read_idx \t flag \t contig_idx \t pos_1based \t mapq \t cigar \t nm \t as
 # plus a key=value report file naming the backend that actually executed.
 
+from max.algorithm import parallelize
 from std.collections import List
+from std.memory import Pointer
 from std.sys import argv
 from std.time import perf_counter_ns
 
@@ -131,13 +133,23 @@ def main() raises:
     var resolved = select_device(device)
     var backend = probe_device_context(resolved)
     var dev_lower = device.lower()
-    if (dev_lower == "nvidia" or dev_lower == "cuda" or dev_lower == "amd" or dev_lower == "hip" or dev_lower == "rocm") and not is_gpu_backend(backend):
+    if (
+        dev_lower == "nvidia"
+        or dev_lower == "cuda"
+        or dev_lower == "amd"
+        or dev_lower == "hip"
+        or dev_lower == "rocm"
+        or dev_lower == "apple"
+        or dev_lower == "metal"
+    ) and not is_gpu_backend(backend):
         raise Error("device=" + device + " requested but DeviceContext backend is " + backend + " (no silent CPU fallback)")
     var engine_backend = String("mojo-cpu")
     if backend.startswith("devicecontext-cuda"):
         engine_backend = String("mojo-cuda")
     elif backend.startswith("devicecontext-hip"):
         engine_backend = String("mojo-rocm")
+    elif backend.startswith("devicecontext-metal"):
+        engine_backend = String("mojo-metal")
 
     var names = List[String]()
     var seqs = List[List[UInt8]]()
@@ -170,17 +182,82 @@ def main() raises:
     var codes_all = encode_kmers_device(resolved, backend, all_bases, k)
     var t_encode = perf_counter_ns()
 
-    var out = String()
+    var rows = List[String](length=n_reads, fill=String(""))
+    var mapped_flags = List[UInt8](length=n_reads, fill=UInt8(0))
+    var errors = List[String](length=n_reads, fill=String(""))
+    var seqs_addr = Int(Pointer(to=batch.seqs))
+    var revs_addr = Int(Pointer(to=revs))
+    var codes_addr = Int(Pointer(to=codes_all))
+    var foff_addr = Int(Pointer(to=fwd_off))
+    var roff_addr = Int(Pointer(to=rev_off))
+    var idx_addr = Int(Pointer(to=index))
+
+    def align_worker(r: Int) {
+        imm seqs_addr,
+        imm revs_addr,
+        imm codes_addr,
+        imm foff_addr,
+        imm roff_addr,
+        imm idx_addr,
+        mut rows,
+        mut mapped_flags,
+        mut errors,
+    }:
+        try:
+            var seqs_p = Pointer[List[List[UInt8]], ImmAnyOrigin](unsafe_from_address=seqs_addr)
+            var revs_p = Pointer[List[List[UInt8]], ImmAnyOrigin](unsafe_from_address=revs_addr)
+            var codes_p = Pointer[List[UInt32], ImmAnyOrigin](unsafe_from_address=codes_addr)
+            var foff_p = Pointer[List[Int], ImmAnyOrigin](unsafe_from_address=foff_addr)
+            var roff_p = Pointer[List[Int], ImmAnyOrigin](unsafe_from_address=roff_addr)
+            var idx_p = Pointer[MinimizerIndex, ImmAnyOrigin](unsafe_from_address=idx_addr)
+            var res = align_one_read(
+                seqs_p[][r],
+                revs_p[][r],
+                codes_p[],
+                foff_p[][r],
+                codes_p[],
+                roff_p[][r],
+                idx_p[],
+            )
+            if res.flag != 4:
+                mapped_flags[r] = UInt8(1)
+            rows[r] = (
+                String(r)
+                + "\t"
+                + String(res.flag)
+                + "\t"
+                + String(res.contig)
+                + "\t"
+                + String(res.pos_1based)
+                + "\t"
+                + String(res.mapq)
+                + "\t"
+                + res.cigar
+                + "\t"
+                + String(res.nm)
+                + "\t"
+                + String(res.score)
+                + "\n"
+            )
+        except e:
+            errors[r] = String(e)
+
+    if n_reads > 0:
+        parallelize(align_worker, n_reads)
+    _ = (len(batch.seqs), len(revs), len(codes_all), len(fwd_off), len(rev_off), index.k)
+
     var n_mapped = 0
+    var total_bytes = 0
     for r in range(n_reads):
-        var res = align_one_read(
-            batch.seqs[r], revs[r], codes_all, fwd_off[r], codes_all, rev_off[r], index
-        )
-        if res.flag != 4:
-            n_mapped += 1
-        out += String(r) + "\t" + String(res.flag) + "\t" + String(res.contig) + "\t"
-        out += String(res.pos_1based) + "\t" + String(res.mapq) + "\t" + res.cigar + "\t"
-        out += String(res.nm) + "\t" + String(res.score) + "\n"
+        if errors[r].byte_length() > 0:
+            raise Error(errors[r])
+        n_mapped += Int(mapped_flags[r])
+        total_bytes += rows[r].byte_length()
+    var out_buf = List[UInt8]()
+    out_buf.reserve(total_bytes)
+    for r in range(n_reads):
+        out_buf.extend(rows[r].as_bytes())
+    var out = String(unsafe_from_utf8=Span(out_buf))
     var t_align = perf_counter_ns()
     with open(out_path, "w") as f:
         f.write(out)

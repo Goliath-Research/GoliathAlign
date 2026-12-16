@@ -32,16 +32,61 @@ export PYTHONPATH="${REPO_ROOT}/methylgrapher:${REPO_ROOT}/giraffe/scripts:${REP
 
 if [[ "${METHYLGRAPHER_ENGINE:-}" == "mojo" ]]; then
     # Mojo 1.2+ eagerly emits reachable GPU kernels, so compilation must target
-    # a supported production accelerator even when this host only has sm_50.
-    # Operators can override this for another deployed architecture.
+    # a supported production accelerator even when this host lacks a GPU.
     TARGET_ACCELERATOR="${METHYLGRAPHER_TARGET_ACCELERATOR:-}"
     if [[ -z "$TARGET_ACCELERATOR" ]]; then
         if [[ -n "${METHYLGRAPHER_AMDGPU_ARCH:-}" ]]; then
             TARGET_ACCELERATOR="amdgpu:${METHYLGRAPHER_AMDGPU_ARCH}"
+        elif [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+            TARGET_ACCELERATOR="apple-m"
+        elif command -v nvidia-smi >/dev/null 2>&1; then
+            NV_CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d '[:space:].')"
+            if [[ -n "$NV_CC" && "$NV_CC" -ge 80 ]] 2>/dev/null; then
+                TARGET_ACCELERATOR="nvidia:sm_${NV_CC}"
+            else
+                TARGET_ACCELERATOR="nvidia:sm_90"
+            fi
+        elif command -v rocminfo >/dev/null 2>&1; then
+            AMD_GFX="$(rocminfo 2>/dev/null | awk '/Name:[[:space:]]*gfx/{print $2; exit}')"
+            TARGET_ACCELERATOR="${AMD_GFX:+amdgpu:${AMD_GFX}}"
+            TARGET_ACCELERATOR="${TARGET_ACCELERATOR:-amdgpu:gfx942}"
         else
             TARGET_ACCELERATOR="nvidia:sm_90"
         fi
     fi
+
+    # Build/use an AOT binary automatically whenever a C linker is available.
+    if command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1; then
+        CACHE_ROOT="${TMPDIR:-/tmp}/goliath_align_aot"
+        if mkdir -p "$CACHE_ROOT" 2>/dev/null && [[ -w "$CACHE_ROOT" ]]; then
+            SRC_HASH="$(
+                {
+                    printf '%s\n' "$TARGET_ACCELERATOR"
+                    pixi run mojo --version 2>/dev/null || echo "mojo"
+                    find gpu-common/src fq2bam-meth/src giraffe/src longread/src methylgrapher/src numeric/src \
+                        -type f -name '*.mojo' 2>/dev/null | LC_ALL=C sort | xargs sha256sum 2>/dev/null
+                } | sha256sum | awk '{print $1}'
+            )"
+            CACHED_BIN="${CACHE_ROOT}/methylGrapher_${SRC_HASH:0:16}"
+            if [[ ! -x "$CACHED_BIN" ]]; then
+                TMP_BIN="${CACHED_BIN}.tmp.$$"
+                if pixi run mojo build --target-accelerator "$TARGET_ACCELERATOR" \
+                    "${MOJO_I[@]}" methylgrapher/src/main.mojo -o "$TMP_BIN" 2>/dev/null; then
+                    mv -f "$TMP_BIN" "$CACHED_BIN"
+                else
+                    rm -f "$TMP_BIN"
+                fi
+            fi
+            if [[ -x "$CACHED_BIN" ]]; then
+                if [[ -d "${REPO_ROOT}/.pixi/envs/default/lib" ]]; then
+                    export LD_LIBRARY_PATH="${REPO_ROOT}/.pixi/envs/default/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                    export PYTHONHOME="${PYTHONHOME:-${REPO_ROOT}/.pixi/envs/default}"
+                fi
+                exec "$CACHED_BIN" "$@"
+            fi
+        fi
+    fi
+
     exec pixi run mojo run --target-accelerator "$TARGET_ACCELERATOR" \
         "${MOJO_I[@]}" methylgrapher/src/main.mojo "$@"
 else

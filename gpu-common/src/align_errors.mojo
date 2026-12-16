@@ -221,10 +221,12 @@ def validate_align_device_name(requested: String) raises AlignConfigError -> Str
         return String("nvidia")
     if req == "hip" or req == "rocm":
         return String("amd")
-    if req == "cpu" or req == "nvidia" or req == "amd":
+    if req == "metal":
+        return String("apple")
+    if req == "cpu" or req == "nvidia" or req == "amd" or req == "apple":
         return req
     raise AlignConfigError(
         "device",
         requested,
-        "unknown align device (expected auto|cpu|nvidia|cuda|amd|hip|rocm)",
+        "unknown align device (expected auto|cpu|nvidia|cuda|amd|hip|rocm|apple|metal)",
     )

@@ -1,11 +1,14 @@
 # Centroid stream kernels (scatter-add + bin histogram) for MethylPipeline.
 # Device select comes from gpu-common. Host loops match numeric/python/centroid_kernels.py.
 
+from std.collections import List
+from std.memory import Pointer, unsafe_memcpy
+from std.os import getenv
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
 from gpu_device import require_device_or_raise, select_device
-from gpu_kernels import _device_api, probe_device_context
+from gpu_kernels import _device_api, is_gpu_backend_label, probe_device_context
 
 
 def probe_numeric_device(device: String) raises -> String:
@@ -73,9 +76,7 @@ def scatter_add_u32_on_device(
             # load-add-store drops concurrent writes to the same j.
             _ = Atomic[UInt32].fetch_add(dst.unsafe_offset(j), src[unsafe_offset=i])
 
-        if backend.startswith("devicecontext-cuda") or backend.startswith(
-            "devicecontext-hip"
-        ):
+        if is_gpu_backend_label(backend):
             var np = Python.import_module("numpy")
             var acc_h = np.ascontiguousarray(acc, dtype=np.uint32)
             var idx_h = np.ascontiguousarray(idx, dtype=np.int32)
@@ -89,15 +90,19 @@ def scatter_add_u32_on_device(
             var host_acc = ctx.enqueue_create_host_buffer[DType.uint32](n_acc)
             var host_idx = ctx.enqueue_create_host_buffer[DType.int32](n)
             var host_val = ctx.enqueue_create_host_buffer[DType.uint32](n)
-            var i = 0
-            while i < n_acc:
-                host_acc[i] = UInt32(Int(py=acc_h[i]))
-                i += 1
-            i = 0
-            while i < n:
-                host_idx[i] = Int32(Int(py=idx_h[i]))
-                host_val[i] = UInt32(Int(py=val_h[i]))
-                i += 1
+            var acc_src = Pointer[UInt32, ImmAnyOrigin](
+                unsafe_from_address=Int(py=acc_h.__array_interface__["data"][0])
+            )
+            var idx_src = Pointer[Int32, ImmAnyOrigin](
+                unsafe_from_address=Int(py=idx_h.__array_interface__["data"][0])
+            )
+            var val_src = Pointer[UInt32, ImmAnyOrigin](
+                unsafe_from_address=Int(py=val_h.__array_interface__["data"][0])
+            )
+            unsafe_memcpy(dest=host_acc.unsafe_ptr(), src=acc_src, count=n_acc)
+            unsafe_memcpy(dest=host_idx.unsafe_ptr(), src=idx_src, count=n)
+            unsafe_memcpy(dest=host_val.unsafe_ptr(), src=val_src, count=n)
+            _ = (idx_h, val_h)
             var dev_acc = ctx.enqueue_create_buffer[DType.uint32](n_acc)
             var dev_idx = ctx.enqueue_create_buffer[DType.int32](n)
             var dev_val = ctx.enqueue_create_buffer[DType.uint32](n)
@@ -116,17 +121,41 @@ def scatter_add_u32_on_device(
             )
             ctx.enqueue_copy(src_buf=dev_acc, dst_buf=host_acc)
             ctx.synchronize()
-            i = 0
-            while i < n_acc:
-                acc_h[i] = host_acc[i]
-                i += 1
+            var acc_dst = Pointer[UInt32, MutAnyOrigin](
+                unsafe_from_address=Int(py=acc_h.__array_interface__["data"][0])
+            )
+            unsafe_memcpy(dest=acc_dst, src=host_acc.unsafe_ptr(), count=n_acc)
+            if not Bool(acc_h is acc):
+                np.copyto(acc, acc_h)
             return
 
     scatter_add_u32_host(acc, idx, values)
 
 
+def scatter_add_u32_native(
+    mut acc: List[UInt32], idx: List[Int32], values: List[UInt32]
+):
+    """Pure-Mojo host scatter-add (no Python interop)."""
+    var n_acc = len(acc)
+    var n = len(idx)
+    if len(values) < n:
+        n = len(values)
+    for i in range(n):
+        var j = Int(idx[i])
+        if 0 <= j < n_acc:
+            acc[j] += values[i]
+
+
 def _smoke_host_kernels() raises:
-    """Exercise host add.at paths, including 2-D histogram index tuples."""
+    """Exercise host add.at paths and pure-Mojo scatter_add_u32_native."""
+    var native_acc = List[UInt32](length=4, fill=UInt32(0))
+    var native_idx = List[Int32]()
+    native_idx.append(1); native_idx.append(1); native_idx.append(2)
+    var native_val = List[UInt32]()
+    native_val.append(3); native_val.append(4); native_val.append(5)
+    scatter_add_u32_native(native_acc, native_idx, native_val)
+    if Int(native_acc[1]) != 7 or Int(native_acc[2]) != 5:
+        raise Error("scatter_add_u32_native duplicate-index smoke failed")
     var np = Python.import_module("numpy")
     var acc = np.zeros(4, dtype=np.uint32)
     scatter_add_u32_host(
@@ -147,8 +176,7 @@ def _smoke_host_kernels() raises:
 
 
 def main() raises:
-    var os_mod = Python.import_module("os")
-    var device = String(os_mod.environ.get("METHYLGRAPHER_ALIGN_DEVICE", "auto"))
+    var device = getenv("METHYLGRAPHER_ALIGN_DEVICE", "auto")
     var backend = probe_numeric_device(device)
     print("numeric centroid probe backend=", backend)
     _smoke_host_kernels()

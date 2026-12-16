@@ -8,6 +8,8 @@
 # GPU seeds feed extend (not discarded warmup) on the CPU/portable fallback.
 
 from std.collections import List
+from std.memory import Pointer
+from std.os import getenv
 from std.python import Python, PythonObject
 from std.sys import argv as sys_argv, exit
 
@@ -60,23 +62,47 @@ def _strip_nl(mut s: String):
 
 
 def _bs_convert(seq: String, mode: String) raises -> String:
-    """Fused bisulfite convert (C2T / G2A) for streaming path."""
+    """SIMD bisulfite convert (C2T / G2A) for streaming path."""
     if mode.byte_length() == 0 or mode == "none":
         return seq
-    var out = String("")
-    var i = 0
     var n = seq.byte_length()
-    while i < n:
-        var ch = String(seq[byte = i : i + 1])
-        var u = ch.upper()
-        if mode == "C2T" and u == "C":
-            out += "T"
-        elif mode == "G2A" and u == "G":
-            out += "A"
-        else:
-            out += ch
-        i += 1
-    return out^
+    if n == 0:
+        return seq
+    var buf = List[UInt8](length=n, fill=UInt8(0))
+    var src = Pointer[UInt8, ImmAnyOrigin](
+        unsafe_from_address=Int(seq.as_bytes().unsafe_ptr())
+    )
+    var dst = Pointer[UInt8, MutAnyOrigin](
+        unsafe_from_address=Int(buf.unsafe_ptr())
+    )
+    var i = 0
+    if mode == "C2T":
+        while i + 32 <= n:
+            var v = src.unsafe_load[width=32](i)
+            dst.unsafe_store[width=32](
+                i, (v.eq(67) | v.eq(99)).select(SIMD[DType.uint8, 32](84), v)
+            )
+            i += 32
+        while i < n:
+            var b = src[unsafe_offset=i]
+            dst[unsafe_offset=i] = UInt8(84) if (b == 67 or b == 99) else b
+            i += 1
+        _ = seq.byte_length()
+        return String(unsafe_from_utf8=Span(buf))
+    if mode == "G2A":
+        while i + 32 <= n:
+            var v = src.unsafe_load[width=32](i)
+            dst.unsafe_store[width=32](
+                i, (v.eq(71) | v.eq(103)).select(SIMD[DType.uint8, 32](65), v)
+            )
+            i += 32
+        while i < n:
+            var b = src[unsafe_offset=i]
+            dst[unsafe_offset=i] = UInt8(65) if (b == 71 or b == 103) else b
+            i += 1
+        _ = seq.byte_length()
+        return String(unsafe_from_utf8=Span(buf))
+    return seq
 
 
 def _open_fastq(path: String) raises -> PythonObject:
@@ -136,8 +162,7 @@ def _write_sam_header(fh: PythonObject, index: LinearIndex) raises:
 
 def _batch_size() raises -> Int:
     # Keep batches modest: GPU seed is cheap; host locate must stay responsive.
-    var os_mod = Python.import_module("os")
-    var raw = String(os_mod.environ.get("METHYLGRAPHER_LINEAR_READ_BATCH", "4096"))
+    var raw = getenv("METHYLGRAPHER_LINEAR_READ_BATCH", "4096")
     try:
         return parse_positive_int_config("METHYLGRAPHER_LINEAR_READ_BATCH", raw)
     except e:
@@ -155,14 +180,12 @@ def map_fastq_to_sam(
     bs_r1: String = "",
     bs_r2: String = "",
     build_cache_only: Bool = False,
+    bam_writer: String = "mojo",
+    bam_threads: Int = 0,
+    bam_level: Int = -1,
 ) raises -> Int:
-    var os_mod = Python.import_module("os")
-    var engine = String(
-        os_mod.environ.get("METHYLGRAPHER_LINEAR_ENGINE", "parity")
-    ).lower()
-    var gpu_locate = String(
-        os_mod.environ.get("METHYLGRAPHER_LINEAR_GPU_LOCATE", "1")
-    ).lower()
+    var engine = getenv("METHYLGRAPHER_LINEAR_ENGINE", "parity").lower()
+    var gpu_locate = getenv("METHYLGRAPHER_LINEAR_GPU_LOCATE", "1").lower()
     var gpu_locate_on = (
         gpu_locate == ""
         or gpu_locate == "1"
@@ -174,12 +197,21 @@ def map_fastq_to_sam(
     if (
         (engine == "fm" or engine == "bwa-mem" or engine == "bwamem")
         and gpu_locate_on
-        and (dev_l == "nvidia" or dev_l == "amd" or dev_l == "auto")
+        and (dev_l == "nvidia" or dev_l == "amd" or dev_l == "apple" or dev_l == "auto")
         and (not build_cache_only)
     ):
         print("MojoLinear engine=fm (opt-in FM-index / BWA-MEM-style)")
         return map_fastq_fm_gpu(
-            ref_fasta, fq1, out_sam, device, fq2, bs_r1, bs_r2
+            ref_fasta,
+            fq1,
+            out_sam,
+            device,
+            fq2,
+            bs_r1,
+            bs_r2,
+            bam_writer,
+            bam_threads,
+            bam_level,
         )
 
     var index = LinearIndex(k)
@@ -209,9 +241,9 @@ def map_fastq_to_sam(
         print("MojoLinear cache ready -> ", cache_dir)
         return 0
 
-    # Dense k-mer GPU engines on NVIDIA/AMD.
+    # Dense k-mer GPU engines on NVIDIA/AMD/Apple.
     if gpu_locate_on and (
-        dev_l == "nvidia" or dev_l == "amd" or dev_l == "auto"
+        dev_l == "nvidia" or dev_l == "amd" or dev_l == "apple" or dev_l == "auto"
     ):
         if index.dense:
             if engine == "speed" or engine == "fast":
@@ -349,7 +381,7 @@ def map_fastq_to_sam(
 
 
 def run_mojo_linear_cli(args: List[String]) raises -> Int:
-    """CLI: -ref <fa> [-fq1] -out_sam <path> [-fq2] [-device] [-k] [-cache_dir] [-build_cache_only]."""
+    """CLI: -ref <fa> [-fq1] -out_sam <path> [-fq2] [-device] [-k] [-cache_dir] [-build_cache_only] [-bam_writer] [-bam_threads] [-bam_level]."""
     var ref_fa = get_kv_value(args, "ref", "")
     var fq1 = get_kv_value(args, "fq1", "")
     var fq2 = get_kv_value(args, "fq2", "")
@@ -359,6 +391,9 @@ def run_mojo_linear_cli(args: List[String]) raises -> Int:
     var cache_dir = get_kv_value(args, "cache_dir", "")
     var bs_r1 = get_kv_value(args, "bs_r1", "")
     var bs_r2 = get_kv_value(args, "bs_r2", "")
+    var bam_writer = get_kv_value(args, "bam_writer", "mojo")
+    var bam_threads = Int(get_kv_value(args, "bam_threads", "0"))
+    var bam_level = Int(get_kv_value(args, "bam_level", "-1"))
     var build_cache_only = False
     for a in args:
         if a == "-build_cache_only" or a == "--build_cache_only":
@@ -379,6 +414,9 @@ def run_mojo_linear_cli(args: List[String]) raises -> Int:
         bs_r1,
         bs_r2,
         build_cache_only,
+        bam_writer,
+        bam_threads,
+        bam_level,
     )
     return 0
 

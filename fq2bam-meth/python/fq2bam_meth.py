@@ -520,15 +520,84 @@ def _mojo_bin() -> List[str]:
     raise RuntimeError("mojo / pixi not found (required for Mojo linear mapper)")
 
 
-def _mojo_target_accelerator_args(device: str) -> List[str]:
-    """Pass explicit AMDGPU target to ``mojo`` when pinned (e.g. ``gfx1150``)."""
-    if str(device).strip().lower() not in {"amd", "hip", "rocm"}:
-        return []
-    arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
-    if not arch:
-        return []
-    target = arch if ":" in arch else f"amdgpu:{arch}"
-    return ["--target-accelerator", target]
+def _mojo_target_accelerator_args(
+    device: str, target_accelerator: Optional[str] = None
+) -> List[str]:
+    """Pass explicit accelerator target or autodetected/pinned arch to ``mojo``."""
+    if target_accelerator and target_accelerator.strip():
+        return ["--target-accelerator", target_accelerator.strip()]
+    d = str(device).strip().lower()
+    if d in {"amd", "hip", "rocm"}:
+        arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+        if not arch:
+            return []
+        target = arch if ":" in arch else f"amdgpu:{arch}"
+        return ["--target-accelerator", target]
+    if d in {"apple", "metal"}:
+        return ["--target-accelerator", "apple-m"]
+    return []
+
+
+def _resolve_linear_mapper_bin(
+    root: Path,
+    device: str,
+    accel_args: List[str],
+    use_aot: bool = True,
+) -> Optional[Path]:
+    """Build or reuse an AOT binary for linear_mapper.mojo when a C linker is available."""
+    if not use_aot:
+        return None
+    if os.environ.get("METHYLGRAPHER_MOJO_AOT", "1").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        return None
+    if not (shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")):
+        return None
+    cache_dir = Path(os.path.join(tempfile.gettempdir(), "goliath_align_aot"))
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    import hashlib
+
+    h = hashlib.sha256()
+    h.update((" ".join(accel_args) or "host").encode("utf-8"))
+    for pkg in ("gpu-common/src", "fq2bam-meth/src", "giraffe/src", "methylgrapher/src"):
+        src_dir = root / pkg
+        if src_dir.is_dir():
+            for fp in sorted(src_dir.glob("*.mojo")):
+                h.update(fp.name.encode("utf-8"))
+                h.update(fp.read_bytes())
+    digest = h.hexdigest()[:16]
+    bin_path = cache_dir / f"linear_mapper_{digest}"
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        return bin_path
+    tmp_bin = cache_dir / f"linear_mapper_{digest}.tmp.{os.getpid()}"
+    build_cmd = (
+        _mojo_bin()
+        + ["build"]
+        + accel_args
+        + [
+            "-I", "gpu-common/src",
+            "-I", "fq2bam-meth/src",
+            "-I", "giraffe/src",
+            "-I", "methylgrapher/src",
+            "fq2bam-meth/src/linear_mapper.mojo",
+            "-o", str(tmp_bin),
+        ]
+    )
+    res = subprocess.run(build_cmd, cwd=str(root), capture_output=True, text=True)
+    if res.returncode == 0 and tmp_bin.is_file():
+        os.replace(tmp_bin, bin_path)
+        return bin_path
+    try:
+        tmp_bin.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
 
 
 def _should_use_wsl_rocm_sync(device: str, dxg_path: Path = Path("/dev/dxg")) -> bool:
@@ -552,6 +621,9 @@ def run_mojo_linear_map(
     bs_r1: str = "",
     bs_r2: str = "",
     out_bam: Path | None = None,
+    target_accelerator: Optional[str] = None,
+    bam_writer: str = "mojo",
+    use_aot: bool = True,
 ) -> None:
     """Run the Mojo mapper.
 
@@ -591,16 +663,23 @@ def run_mojo_linear_map(
             stdout=subprocess.DEVNULL,
             stderr=view_err,
         )
-    cmd = _mojo_bin() + _mojo_target_accelerator_args(device) + [
-        "-I",
-        "gpu-common/src",
-        "-I",
-        "fq2bam-meth/src",
-        "-I",
-        "giraffe/src",
-        "-I",
-        "methylgrapher/src",
-        "fq2bam-meth/src/linear_mapper.mojo",
+    accel_args = _mojo_target_accelerator_args(device, target_accelerator)
+    aot_bin = _resolve_linear_mapper_bin(root, device, accel_args, use_aot=use_aot)
+    if aot_bin is not None:
+        cmd = [str(aot_bin)]
+    else:
+        cmd = _mojo_bin() + ["run"] + accel_args + [
+            "-I",
+            "gpu-common/src",
+            "-I",
+            "fq2bam-meth/src",
+            "-I",
+            "giraffe/src",
+            "-I",
+            "methylgrapher/src",
+            "fq2bam-meth/src/linear_mapper.mojo",
+        ]
+    cmd.extend([
         "-ref",
         str(c2t_ref),
         "-fq1",
@@ -615,7 +694,9 @@ def run_mojo_linear_map(
         str(k),
         "-cache_dir",
         str(cache_dir),
-    ]
+        "-bam_writer",
+        bam_writer,
+    ])
     if bs_r1:
         cmd.extend(["-bs_r1", bs_r1])
     if bs_r2:
@@ -631,6 +712,11 @@ def run_mojo_linear_map(
             handle.write(f"STREAM_BAM: {out_bam} (no on-disk SAM)\n")
         handle.flush()
         env = os.environ.copy()
+        pixi_lib = root / ".pixi" / "envs" / "default" / "lib"
+        if aot_bin is not None and pixi_lib.is_dir():
+            prev_ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{pixi_lib}{os.pathsep}{prev_ld}" if prev_ld else str(pixi_lib)
+            env.setdefault("PYTHONHOME", str(root / ".pixi" / "envs" / "default"))
         if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
             env["MODULAR_DEBUG"] = "device-sync-mode"
         eng = resolve_linear_engine()
@@ -758,6 +844,9 @@ def run_mojo_fq2bam_meth(
     log_path: Optional[Path] = None,
     k: int = 15,
     cache_dir: Optional[Path] = None,
+    target_accelerator: Optional[str] = None,
+    bam_writer: str = "mojo",
+    use_aot: bool = True,
 ) -> Dict[str, str]:
     samtools = shutil.which("samtools")
     if not samtools:
@@ -839,6 +928,9 @@ def run_mojo_fq2bam_meth(
                 log=log,
                 bs_r1="C2T",
                 bs_r2="G2A",
+                target_accelerator=target_accelerator,
+                bam_writer=bam_writer,
+                use_aot=use_aot,
             )
         except Exception as exc:
             if _gpu_require():
@@ -1015,6 +1107,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Mojo linear k-mer cache (default: ${REF}.mojo_linear_k${k}/ under /work/genomes)",
     )
+    p.add_argument("-target_accelerator", default=None)
+    p.add_argument("-bam_writer", choices=["mojo", "python"], default="mojo")
+    p.add_argument("--no-aot", action="store_true", help="Disable cached AOT Mojo build")
     args = p.parse_args(argv)
     run_mojo_fq2bam_meth(
         fq1=Path(args.fq1),
@@ -1028,6 +1123,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         work_dir=Path(args.work_dir) if args.work_dir else None,
         k=args.k,
         cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+        target_accelerator=args.target_accelerator,
+        bam_writer=args.bam_writer,
+        use_aot=not args.no_aot,
     )
     print("MojoFq2bamMeth OK", args.out_bam)
     return 0

@@ -71,11 +71,14 @@ def test_parse_non_negative_int_field() raises:
 
 def test_validate_align_device_name() raises:
     var norm: String
+    var apple_norm: String
     try:
         norm = validate_align_device_name("CUDA")
+        apple_norm = validate_align_device_name("Metal")
     except AlignConfigError as e:
         raise e.to_error()
     assert_equal(norm, "nvidia")
+    assert_equal(apple_norm, "apple")
 
     with assert_raises(
         check=lambda (e: AlignConfigError) -> Bool: e.key == "device"
