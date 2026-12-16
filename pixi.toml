@@ -8,8 +8,8 @@ platforms = ["linux-aarch64", "linux-64", "osx-arm64"]
 
 [dependencies]
 # Pinned to Modular nightly builds; run `pixi update` and recommit pixi.lock to bump.
-max = "==27.1.0.dev2026121205"
-mojo = "==1.4.0.dev2026121205"
+max = "==27.1.0.dev2026121615"
+mojo = "==1.4.0.dev2026121615"
 python = ">=3.14,<3.15"
 pytest = ">=9.1.1,<10"
 pyrefly = ">=1,<2"

@@ -4,10 +4,12 @@
 # Shares pack/hash kernels via gpu-common (gpu_device / gpu_kernels).
 
 from std.collections import List
+from std.os import getenv
 
 from align_errors import GpuBackendError
 from gpu_device import extract_kmers_batch, select_device
 from gpu_kernels import (
+    is_gpu_backend_label,
     kernel_target_label,
     probe_device_context,
     seed_kmers_on_device,
@@ -28,11 +30,9 @@ def seed_kmers_portable(
 ) raises -> List[List[String]]:
     """Seed k-mers on GPU when DeviceContext works; else host extract.
 
-    When ``METHYLGRAPHER_GPU_REQUIRE=1`` and device is nvidia/amd, fail closed
+    When ``METHYLGRAPHER_GPU_REQUIRE=1`` and device is an accelerator, fail closed
     if DeviceContext cannot create (no silent CPU seed for Clara bakeoffs).
     """
-    from std.python import Python
-
     var resolved = select_device(device)
     var target = linear_kernel_target(resolved)
     var backend = probe_device_context(resolved)
@@ -45,24 +45,21 @@ def seed_kmers_portable(
         backend,
     )
 
-    var os_mod = Python.import_module("os")
-    var require = String(os_mod.environ.get("METHYLGRAPHER_GPU_REQUIRE", "")).lower()
+    var require = getenv("METHYLGRAPHER_GPU_REQUIRE", "").lower()
     var require_on = (
         require == "" or require == "1" or require == "true" or require == "yes"
     )
 
-    if backend.startswith("devicecontext-cuda") or backend.startswith(
-        "devicecontext-hip"
-    ):
+    if is_gpu_backend_label(backend):
         # seed_kmers_on_device returns k-mers decoded from GPU-packed codes.
         return seed_kmers_on_device(resolved, seqs, k)
 
-    if resolved == "nvidia" or resolved == "amd":
-        if require_on and not backend.startswith("devicecontext-"):
+    if resolved != "cpu":
+        if require_on and not is_gpu_backend_label(backend):
             raise GpuBackendError(
                 resolved,
                 backend,
-                "MojoLinear GPU_REQUIRE active (need DeviceContext cuda/hip)",
+                "MojoLinear GPU_REQUIRE active (need a DeviceContext accelerator backend)",
             ).to_error()
 
     if resolved == "cpu" or backend.startswith("devicecontext-cpu"):
@@ -74,7 +71,7 @@ def seed_kmers_portable(
     try:
         return extract_kmers_batch(resolved, seqs, k)
     except e:
-        if require_on and (resolved == "nvidia" or resolved == "amd"):
+        if require_on and resolved != "cpu":
             raise GpuBackendError(resolved, backend, String(e)).to_error()
         print("linear GPU helper unavailable (GPU_REQUIRE off); CPU seeds: ", e)
         var out2 = List[List[String]]()

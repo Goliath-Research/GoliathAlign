@@ -9,6 +9,7 @@ that is framework naming, not an app-level cudart dependency.)
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ from typing import NamedTuple, Optional
 class GpuHbmInfo(NamedTuple):
     free_bytes: int
     total_bytes: int
-    source: str  # nvidia-smi | nvml | rocm-smi | rocminfo
+    source: str  # nvidia-smi | nvml | rocm-smi | rocminfo | sysctl
 
 
 def _gib(n: int) -> float:
@@ -125,10 +126,35 @@ def hbm_info_rocm() -> Optional[GpuHbmInfo]:
     return _hbm_info_rocminfo()
 
 
+def hbm_info_apple() -> Optional[GpuHbmInfo]:
+    """Unified memory capacity on Apple Silicon macOS via ``sysctl -n hw.memsize``."""
+    if platform.system() != "Darwin" or shutil.which("sysctl") is None:
+        return None
+    try:
+        r = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    try:
+        total = int(r.stdout.strip().splitlines()[0])
+    except ValueError:
+        return None
+    if total <= 0:
+        return None
+    return GpuHbmInfo(total, total, "sysctl")
+
+
 def hbm_info(device: str = "auto") -> GpuHbmInfo:
     """Return free/total HBM or raise with a clear probe error.
 
-    ``auto`` probes NVIDIA then AMD (same preference as Mojo ``select_device``).
+    ``auto`` probes NVIDIA then AMD, then Apple unified memory on macOS.
     """
     d = (device or "auto").strip().lower()
     if d in {"auto", ""}:
@@ -136,6 +162,9 @@ def hbm_info(device: str = "auto") -> GpuHbmInfo:
         if info is not None:
             return info
         info = hbm_info_rocm()
+        if info is not None:
+            return info
+        info = hbm_info_apple()
         if info is not None:
             return info
         raise RuntimeError(
@@ -157,6 +186,13 @@ def hbm_info(device: str = "auto") -> GpuHbmInfo:
         raise RuntimeError(
             "GPU HBM preflight: rocm-smi did not report VRAM "
             "(is ROCm installed on PATH?)"
+        )
+    if d in {"apple", "metal"}:
+        info = hbm_info_apple()
+        if info is not None:
+            return info
+        raise RuntimeError(
+            "GPU HBM preflight: sysctl hw.memsize unavailable for Apple Metal"
         )
     raise RuntimeError(f"GPU HBM preflight: unsupported device={device!r}")
 
@@ -180,6 +216,14 @@ def require_total_hbm_gib(
         return {"skipped": True}
     if min_total_gib <= 0:
         raise RuntimeError("require_total_hbm_gib: min_total_gib must be > 0")
+    d = (device or "auto").strip().lower()
+    if d not in {"auto", "", "nvidia", "cuda", "amd", "hip", "rocm", "apple", "metal"}:
+        print(
+            f"gpu_hbm_preflight skipped: no vendor SMI helper for MAX plugin device={device!r}",
+            flush=True,
+        )
+        return {"skipped": True, "reason": "no_vendor_smi_for_plugin", "device": device}
+
     info = hbm_info(device)
     need = int(float(min_total_gib) * float(1024**3))
     report = {
@@ -289,6 +333,14 @@ def require_index_capacity(
         raise RuntimeError(
             f"GPU HBM preflight: overhead must be >= 1.0 (got {overhead})"
         )
+
+    d = (device or "auto").strip().lower()
+    if d not in {"auto", "", "nvidia", "cuda", "amd", "hip", "rocm", "apple", "metal"}:
+        print(
+            f"gpu_hbm_preflight skipped: no vendor SMI helper for MAX plugin device={device!r}",
+            flush=True,
+        )
+        return {"skipped": True, "reason": "no_vendor_smi_for_plugin", "device": device}
 
     info = hbm_info(device)
     need_science = int(science_bytes)

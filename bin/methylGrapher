@@ -32,8 +32,28 @@ export PYTHONPATH="${REPO_ROOT}/methylgrapher:${REPO_ROOT}/giraffe/scripts:${REP
 
 if [[ "${METHYLGRAPHER_ENGINE:-}" == "mojo" ]]; then
     # Mojo 1.2+ eagerly emits reachable GPU kernels, so compilation must target
-    # a supported production accelerator even when this host lacks a GPU.
-    TARGET_ACCELERATOR="${METHYLGRAPHER_TARGET_ACCELERATOR:-}"
+    # a supported accelerator. Explicit CLI flags override env vars and autodetection.
+    CLI_TARGET_ACCELERATOR=""
+    prev_tok=""
+    for tok in "$@"; do
+        case "$prev_tok" in
+            -target_accelerator|--target_accelerator|--target-accelerator)
+                CLI_TARGET_ACCELERATOR="$tok"
+                prev_tok=""
+                continue
+                ;;
+        esac
+        case "$tok" in
+            -target_accelerator=*|--target_accelerator=*|--target-accelerator=*)
+                CLI_TARGET_ACCELERATOR="${tok#*=}"
+                ;;
+            -target_accelerator|--target_accelerator|--target-accelerator)
+                prev_tok="$tok"
+                ;;
+        esac
+    done
+
+    TARGET_ACCELERATOR="${CLI_TARGET_ACCELERATOR:-${METHYLGRAPHER_TARGET_ACCELERATOR:-}}"
     if [[ -z "$TARGET_ACCELERATOR" ]]; then
         if [[ -n "${METHYLGRAPHER_AMDGPU_ARCH:-}" ]]; then
             TARGET_ACCELERATOR="amdgpu:${METHYLGRAPHER_AMDGPU_ARCH}"

@@ -256,6 +256,12 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.delenv("METHYLGRAPHER_AMDGPU_ARCH", raising=False)
     assert _mojo_target_accelerator_args("amd") == []
+    assert _mojo_target_accelerator_args("apple") == ["--target-accelerator", "apple-m"]
+    assert _mojo_target_accelerator_args("opencl") == []
+    assert _mojo_target_accelerator_args("qualcomm", "qualcomm:aic100") == [
+        "--target-accelerator",
+        "qualcomm:aic100",
+    ]
 
 
 def test_should_use_wsl_rocm_sync(tmp_path: Path):

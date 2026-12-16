@@ -62,6 +62,44 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.delenv("METHYLGRAPHER_AMDGPU_ARCH")
     assert la._mojo_target_accelerator_args("amd") == []
+    assert la._mojo_target_accelerator_args("apple") == ["--target-accelerator", "apple-m"]
+    assert la._mojo_target_accelerator_args("opencl") == []
+    assert la._mojo_target_accelerator_args("tpu", "tpu-v5e") == [
+        "--target-accelerator",
+        "tpu-v5e",
+    ]
+
+
+def test_longread_cli_accepts_target_accelerator(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: Dict[str, Any] = {}
+    monkeypatch.setattr(la, "align_reads_native", lambda **kw: seen.update(kw) or {})
+    rc = la.main(
+        [
+            "-fq", "reads.fq",
+            "-ref", "ref.fa",
+            "-out_bam", "out.bam",
+            "-device", "qualcomm",
+            "-target_accelerator", "qualcomm:aic100",
+        ]
+    )
+    assert rc == 0
+    assert seen["device"] == "qualcomm"
+    assert seen["target_accelerator"] == "qualcomm:aic100"
+
+    seen_mp: Dict[str, Any] = {}
+    monkeypatch.setattr(mp, "profile_sample_motifs", lambda **kw: seen_mp.update(kw) or {})
+    rc_mp = mp.main(
+        [
+            "-sample_dir", "s",
+            "-ref", "ref.fa",
+            "-sample_id", "TST-0001",
+            "-device", "opencl",
+            "-target_accelerator", "opencl",
+        ]
+    )
+    assert rc_mp == 0
+    assert seen_mp["device"] == "opencl"
+    assert seen_mp["target_accelerator"] == "opencl"
 
 
 def test_should_use_wsl_rocm_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

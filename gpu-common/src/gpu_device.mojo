@@ -31,18 +31,22 @@ def select_device(requested: String) raises -> String:
         if req == "":
             req = String("auto")
     if req == "auto":
-        # Prefer a DeviceContext that actually opens (cuda, hip, then metal),
-        # then fall back to presence of nvidia-smi / rocm-smi. Callers should
-        # pass -device auto; do not hardcode nvidia|amd|apple at the CLI.
-        var cuda_probe = probe_device_context(String(DEVICE_NVIDIA))
-        if cuda_probe.startswith("devicecontext-cuda"):
-            return String(DEVICE_NVIDIA)
-        var hip_probe = probe_device_context(String(DEVICE_AMD))
-        if hip_probe.startswith("devicecontext-hip"):
-            return String(DEVICE_AMD)
-        var metal_probe = probe_device_context(String(DEVICE_APPLE))
-        if metal_probe.startswith("devicecontext-metal"):
-            return String(DEVICE_APPLE)
+        # Prefer a built-in or MAX plugin DeviceContext that opens cleanly,
+        # then fall back to nvidia-smi / rocm-smi / rocminfo before CPU.
+        var candidates: List[String] = [
+            String(DEVICE_NVIDIA),
+            String(DEVICE_AMD),
+            String(DEVICE_APPLE),
+            String("qualcomm"),
+            String("opencl"),
+            String("trainium"),
+            String("tpu"),
+            String("broadcom"),
+        ]
+        for cand in candidates:
+            var probe = probe_device_context(cand, quiet=True)
+            if is_gpu_backend_label(probe):
+                return cand
         var sp = Python.import_module("subprocess")
         var shutil = Python.import_module("shutil")
         if shutil.which("nvidia-smi") is not None:
@@ -83,20 +87,16 @@ def require_device_or_raise(device: String) raises -> String:
         return resolved
     if is_gpu_backend_label(backend):
         return resolved
-    # Driver <580 without ptxas → host-fallback. Fail closed when required or
-    # when operator pins nvidia/amd/apple explicitly with REQUIRE=1 (default on for
-    # non-cpu pins so silent CPU map cannot masquerade as GPU Giraffe).
+    # Driver <580 without ptxas or missing MAX plugin → host-fallback. Fail closed
+    # when required or when operator pins a non-CPU backend explicitly.
     if require == "" or require == "1" or require == "true" or require == "yes":
-        if (
-            resolved == DEVICE_NVIDIA
-            or resolved == DEVICE_AMD
-            or resolved == DEVICE_APPLE
-        ):
+        if resolved != DEVICE_CPU:
             raise GpuBackendError(
                 resolved,
                 backend,
-                "DeviceContext unavailable. Set MODULAR_NVPTX_COMPILER_PATH to system ptxas "
-                + "(NVIDIA driver <580) or upgrade driver ≥580; "
+                "DeviceContext unavailable. Ensure the NVIDIA/AMD/Apple driver or MAX hardware plugin for '"
+                + resolved
+                + "' is installed (older NVIDIA drivers <580 need MODULAR_NVPTX_COMPILER_PATH=ptxas); "
                 + "or set METHYLGRAPHER_GPU_REQUIRE=0 to allow host fallback.",
             ).to_error()
     print("WARNING: GPU DeviceContext unavailable; continuing on host kernels")

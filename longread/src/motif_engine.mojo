@@ -18,7 +18,7 @@ from std.sys import argv
 from std.time import perf_counter_ns
 
 from gpu_device import select_device
-from gpu_kernels import probe_device_context
+from gpu_kernels import backend_engine_label, probe_device_context
 from longread_mapper import load_fasta
 from motif_profile import (
     accumulate_kmer_meth_batch_device,
@@ -417,24 +417,15 @@ def main() raises:
     var t0 = perf_counter_ns()
     var resolved = select_device(device)
     var backend = probe_device_context(resolved)
-    var dl = device.lower()
+    var dl = String(device.strip()).lower()
     if (
-        dl == "nvidia"
-        or dl == "cuda"
-        or dl == "amd"
-        or dl == "hip"
-        or dl == "rocm"
-        or dl == "apple"
-        or dl == "metal"
-    ) and not is_gpu_backend(backend):
+        dl != ""
+        and dl != "cpu"
+        and dl != "auto"
+        and not is_gpu_backend(backend)
+    ):
         raise Error("device=" + device + " requested but DeviceContext backend is " + backend + " (no silent CPU fallback)")
-    var engine_backend = String("mojo-cpu")
-    if backend.startswith("devicecontext-cuda"):
-        engine_backend = String("mojo-cuda")
-    elif backend.startswith("devicecontext-hip"):
-        engine_backend = String("mojo-rocm")
-    elif backend.startswith("devicecontext-metal"):
-        engine_backend = String("mojo-metal")
+    var engine_backend = backend_engine_label(backend)
 
     var names = List[String]()
     var seqs = List[List[UInt8]]()

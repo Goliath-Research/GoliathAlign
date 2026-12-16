@@ -556,11 +556,18 @@ class MojoMotifEngine:
         device: str,
         meth_threshold: float,
         work_dir: Path,
+        target_accelerator: Optional[str] = None,
     ) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from longread_align import mojo_engine_binary, mojo_engine_env
 
-        self.argv0 = mojo_engine_binary("motif_engine", device)
+        self.argv0 = (
+            mojo_engine_binary(
+                "motif_engine", device, target_accelerator=target_accelerator
+            )
+            if target_accelerator
+            else mojo_engine_binary("motif_engine", device)
+        )
         self.env = mojo_engine_env(device)
         self.ref_path = ref_path
         self.device = device
@@ -756,6 +763,7 @@ def profile_sample_motifs(
     min_motif_sites: int = 3,
     min_motif_fraction: float = 0.5,
     engine: str = "mojo",
+    target_accelerator: Optional[str] = None,
 ) -> Dict[str, Any]:
     if engine not in {"mojo", "python"}:
         raise ValueError("engine must be 'mojo' or 'python'")
@@ -787,6 +795,7 @@ def profile_sample_motifs(
                     device=device,
                     meth_threshold=meth_threshold,
                     work_dir=Path(tmp),
+                    target_accelerator=target_accelerator,
                 )
                 known_ctx = [ks for ks in known_specs if ks.mod_type == ctx]
                 for ev in eng.evaluate_many(
@@ -917,6 +926,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--contexts", default="m6A,m4C,5mC")
     parser.add_argument("--known_motifs", default=None)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--target_accelerator", default=None)
     parser.add_argument("--min_cov", type=int, default=1)
     parser.add_argument("--meth_threshold", type=float, default=0.5)
     parser.add_argument("--min_motif_sites", type=int, default=3)
@@ -938,6 +948,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         min_motif_sites=ns.min_motif_sites,
         min_motif_fraction=ns.min_motif_fraction,
         engine=ns.engine,
+        target_accelerator=ns.target_accelerator,
     )
     return 0
 

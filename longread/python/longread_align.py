@@ -561,8 +561,15 @@ def _targets_amd(device: str, dxg_path: Optional[Path] = None) -> bool:
     return dxg.exists() or shutil.which("rocminfo") is not None or shutil.which("rocm-smi") is not None
 
 
-def _mojo_target_accelerator_args(device: str) -> List[str]:
-    """Pass explicit AMDGPU target to ``mojo build`` when pinned (e.g. ``gfx1150``)."""
+def _mojo_target_accelerator_args(
+    device: str, target_accelerator: Optional[str] = None
+) -> List[str]:
+    """Pass explicit accelerator target or autodetected/pinned arch to ``mojo build``."""
+    if target_accelerator and target_accelerator.strip():
+        return ["--target-accelerator", target_accelerator.strip()]
+    d = str(device).strip().lower()
+    if d in {"apple", "metal"}:
+        return ["--target-accelerator", "apple-m"]
     if not _targets_amd(device):
         return []
     arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
@@ -591,7 +598,9 @@ def mojo_engine_env(device: str) -> Dict[str, str]:
     return env
 
 
-def mojo_engine_binary(entry: str, device: str = "auto") -> List[str]:
+def mojo_engine_binary(
+    entry: str, device: str = "auto", target_accelerator: Optional[str] = None
+) -> List[str]:
     """Build (once, cached by source hash) and return argv for a longread Mojo engine.
 
     Raises RuntimeError when no Mojo toolchain is available: callers must never
@@ -615,7 +624,7 @@ def mojo_engine_binary(entry: str, device: str = "auto") -> List[str]:
     for src in srcs:
         h.update(src.name.encode())
         h.update(src.read_bytes())
-    target_args = _mojo_target_accelerator_args(device)
+    target_args = _mojo_target_accelerator_args(device, target_accelerator)
     h.update(" ".join(target_args).encode())
     cache = Path(os.environ.get("GOLIATH_ALIGN_MOJO_CACHE", str(Path(tempfile.gettempdir()) / "goliath_align_mojo")))
     cache.mkdir(parents=True, exist_ok=True)
@@ -656,9 +665,16 @@ def run_mojo_longread_engine(
     device: str,
     k: int,
     w: int,
+    target_accelerator: Optional[str] = None,
 ) -> Tuple[List[AlignedRecord], Dict[str, str]]:
     """Run ``longread_mapper.mojo`` and rebuild records (MM/ML tags kept verbatim)."""
-    argv0 = mojo_engine_binary("longread_mapper", device)
+    argv0 = (
+        mojo_engine_binary(
+            "longread_mapper", device, target_accelerator=target_accelerator
+        )
+        if target_accelerator
+        else mojo_engine_binary("longread_mapper", device)
+    )
     with tempfile.TemporaryDirectory(prefix="mojo_lr_engine_") as tmp:
         tdir = Path(tmp)
         reads_tsv = tdir / "reads.tsv"
@@ -814,6 +830,7 @@ def align_reads_native(
     k: int = 13,
     w: int = 5,
     mapper: str = "mojo",
+    target_accelerator: Optional[str] = None,
 ) -> Dict[str, object]:
     if bool(in_bam) == bool(fq):
         raise ValueError("Provide exactly one of in_bam or fq")
@@ -864,6 +881,7 @@ def align_reads_native(
             device=device,
             k=k,
             w=w,
+            target_accelerator=target_accelerator,
         )
 
     if mapper != "minimap2":
@@ -957,6 +975,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--out_qc_dir", default=None)
     parser.add_argument("--sample_id", default=None)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--target_accelerator", default=None)
     parser.add_argument("-t", "--threads", type=int, default=4)
     parser.add_argument("-k", "--kmer", type=int, default=13)
     parser.add_argument("-w", "--window", type=int, default=5)
@@ -982,6 +1001,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         k=ns.kmer,
         w=ns.window,
         mapper=ns.mapper,
+        target_accelerator=ns.target_accelerator,
     )
     return 0
 

@@ -17,7 +17,12 @@ from std.sys import has_accelerator
 
 from align_errors import AlignIoError
 from gpu_device import select_device
-from gpu_kernels import _device_api, kernel_target_label, probe_device_context
+from gpu_kernels import (
+    _device_api,
+    is_gpu_backend_label,
+    kernel_target_label,
+    probe_device_context,
+)
 from linear_extend import hit_to_sam_line, pair_hits, LinearHit
 from mojo_align_env import ensure_python_path
 from linear_index import LinearIndex
@@ -321,12 +326,10 @@ def map_fastq_dense_gpu_locate(
         " backend=",
         backend,
     )
-    if not (
-        backend.startswith("devicecontext-cuda")
-        or backend.startswith("devicecontext-hip")
-    ):
+    if not is_gpu_backend_label(backend):
         raise Error(
-            "MojoLinear GPU-full needs DeviceContext cuda/hip, got " + backend
+            "MojoLinear GPU-full needs a DeviceContext accelerator backend, got "
+            + backend
         )
 
     comptime if not has_accelerator():

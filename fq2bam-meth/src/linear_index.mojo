@@ -200,14 +200,16 @@ struct LinearIndex(Copyable, Movable):
         self.hit_table = List[String]()
         self.n_postings = 0
         self.dense = False
-        for c in self.contigs:
-            var n = c.seq.byte_length()
+        for ci in range(len(self.contigs)):
+            var cname = self.contigs[ci].name
+            var cseq = self.contigs[ci].seq
+            var n = cseq.byte_length()
             if n < self.k:
                 continue
             var i = 0
             while i <= n - self.k:
-                var mer = String(c.seq[byte = i : i + self.k])
-                var loc = c.name + ":" + String(i)
+                var mer = String(cseq[byte = i : i + self.k])
+                var loc = cname + ":" + String(i)
                 self._add_posting(mer, loc)
                 i += 1
 

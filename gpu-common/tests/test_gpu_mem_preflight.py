@@ -186,3 +186,28 @@ def test_hbm_info_rocm_falls_back_to_rocminfo(monkeypatch: pytest.MonkeyPatch) -
     info = gpu_mem.hbm_info_rocm()
     assert info == gpu_mem.GpuHbmInfo(49772892 * 1024, 49772892 * 1024, "rocminfo")
 
+
+def test_require_index_capacity_skips_for_max_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("METHYLGRAPHER_GPU_MEM_PREFLIGHT", "1")
+    for dev in ("opencl", "qualcomm", "tpu", "trainium", "broadcom"):
+        out = gpu_mem.require_index_capacity(37 << 30, device=dev)
+        assert out["skipped"] is True
+        assert out["reason"] == "no_vendor_smi_for_plugin"
+        assert out["device"] == dev
+
+
+def test_hbm_info_apple_sysctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gpu_mem.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/sbin/sysctl" if name == "sysctl" else None)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: SimpleNamespace(returncode=0, stdout=str(64 << 30) + "\n", stderr=""),
+    )
+    info = gpu_mem.hbm_info("apple")
+    assert info == gpu_mem.GpuHbmInfo(64 << 30, 64 << 30, "sysctl")
+

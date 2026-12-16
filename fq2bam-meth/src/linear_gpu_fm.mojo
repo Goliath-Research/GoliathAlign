@@ -14,7 +14,12 @@ from std.time import perf_counter as _tick
 
 from align_errors import AlignIoError, FastqFormatError
 from gpu_device import select_device
-from gpu_kernels import _device_api, kernel_target_label, probe_device_context
+from gpu_kernels import (
+    _device_api,
+    is_gpu_backend_label,
+    kernel_target_label,
+    probe_device_context,
+)
 from linear_bgzf import MojoBamWriter
 from linear_extend import hit_to_sam_line, pair_hits, LinearHit
 from linear_fm_index import FmIndex, fm_prefix_from_ref
@@ -1139,12 +1144,10 @@ def map_fastq_fm_gpu(
         " backend=",
         backend,
     )
-    if not (
-        backend.startswith("devicecontext-cuda")
-        or backend.startswith("devicecontext-hip")
-    ):
+    if not is_gpu_backend_label(backend):
         raise Error(
-            "MojoLinear GPU-fm needs DeviceContext cuda/hip, got " + backend
+            "MojoLinear GPU-fm needs a DeviceContext accelerator backend, got "
+            + backend
         )
 
     comptime if not has_accelerator():

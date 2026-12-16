@@ -214,9 +214,47 @@ def parse_non_negative_int_field(
     return n
 
 
+def _strip_ascii_prefix(s: String, prefix_len: Int) -> String:
+    var sb = s.as_bytes()
+    var out = List[UInt8]()
+    var i = prefix_len
+    while i < len(sb):
+        out.append(sb[i])
+        i += 1
+    return String(unsafe_from_utf8=Span(out))
+
+
+def _is_valid_plugin_api_name(name: String) -> Bool:
+    var b = name.as_bytes()
+    var n = len(b)
+    if n < 1 or n > 64:
+        return False
+    var first = b[0]
+    if first < 97 or first > 122:  # 'a'..'z'
+        return False
+    var i = 1
+    while i < n:
+        var ch = b[i]
+        var is_lower = ch >= 97 and ch <= 122
+        var is_digit = ch >= 48 and ch <= 57
+        var is_sep = ch == 95 or ch == 45  # '_' or '-'
+        if not (is_lower or is_digit or is_sep):
+            return False
+        i += 1
+    return True
+
+
 def validate_align_device_name(requested: String) raises AlignConfigError -> String:
-    """Normalize an explicit align device string or raise AlignConfigError."""
-    var req = requested.lower()
+    """Normalize a built-in align device or validate a MAX plugin API name."""
+    var req = String(requested.strip()).lower()
+    if req.startswith("plugin:"):
+        req = _strip_ascii_prefix(req, 7)
+    if req == "" or req == "auto":
+        raise AlignConfigError(
+            "device",
+            requested,
+            "invalid align device (expected cpu|nvidia|cuda|amd|hip|rocm|apple|metal or a MAX plugin API name matching [a-z][a-z0-9_-]*)",
+        )
     if req == "cuda":
         return String("nvidia")
     if req == "hip" or req == "rocm":
@@ -225,8 +263,10 @@ def validate_align_device_name(requested: String) raises AlignConfigError -> Str
         return String("apple")
     if req == "cpu" or req == "nvidia" or req == "amd" or req == "apple":
         return req
+    if _is_valid_plugin_api_name(req):
+        return req
     raise AlignConfigError(
         "device",
         requested,
-        "unknown align device (expected auto|cpu|nvidia|cuda|amd|hip|rocm|apple|metal)",
+        "invalid align device (expected cpu|nvidia|cuda|amd|hip|rocm|apple|metal or a MAX plugin API name matching [a-z][a-z0-9_-]*)",
     )

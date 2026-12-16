@@ -18,18 +18,51 @@ comptime KERNEL_TARGET_AMDGPU_GFX942 = "amdgpu:gfx942"
 comptime KERNEL_TARGET_APPLE_DEFAULT = "apple-m"
 
 
+def _strip_prefix_bytes(s: String, prefix_len: Int) -> String:
+    var sb = s.as_bytes()
+    var out = List[UInt8]()
+    var i = prefix_len
+    while i < len(sb):
+        out.append(sb[i])
+        i += 1
+    return String(unsafe_from_utf8=Span(out))
+
+
 def is_gpu_backend_label(backend: String) -> Bool:
     return (
-        backend.startswith("devicecontext-cuda")
-        or backend.startswith("devicecontext-hip")
-        or backend.startswith("devicecontext-metal")
+        backend.startswith("devicecontext-")
+        and backend != "devicecontext-cpu"
+        and not backend.startswith("devicecontext-cpu+")
     )
+
+
+def backend_engine_label(backend: String) -> String:
+    """Map a probed DeviceContext label to an honest engine backend tag."""
+    if backend == "devicecontext-cuda" or backend.startswith("devicecontext-cuda+"):
+        return String("mojo-cuda")
+    if backend == "devicecontext-hip" or backend.startswith("devicecontext-hip+"):
+        return String("mojo-rocm")
+    if backend == "devicecontext-metal" or backend.startswith("devicecontext-metal+"):
+        return String("mojo-metal")
+    if is_gpu_backend_label(backend):
+        var sb = backend.as_bytes()
+        var out = List[UInt8]()
+        var i = 14  # len("devicecontext-")
+        while i < len(sb):
+            if sb[i] == 43:  # '+'
+                break
+            out.append(sb[i])
+            i += 1
+        var api = String(unsafe_from_utf8=Span(out))
+        if api.byte_length() > 0:
+            return String("mojo-" + api)
+    return String("mojo-cpu")
 
 
 def kernel_target_label(
     device: String, arch_override: String = ""
 ) raises -> String:
-    var d = device.lower()
+    var d = String(device.strip()).lower()
     var ov = String(arch_override.strip())
     if d == "nvidia" or d == "cuda":
         if ov != "":
@@ -52,21 +85,29 @@ def kernel_target_label(
         if ov != "":
             return ov
         return String(KERNEL_TARGET_APPLE_DEFAULT)
-    return String("cpu")
+    if d == "" or d == "cpu":
+        return String("cpu")
+    if ov != "":
+        return ov
+    return _device_api(d)
 
 
 def _device_api(device: String) -> String:
-    var d = device.lower()
+    var d = String(device.strip()).lower()
+    if d.startswith("plugin:"):
+        d = _strip_prefix_bytes(d, 7)
+    if d == "" or d == "cpu":
+        return String("cpu")
     if d == "nvidia" or d == "cuda":
         return String("cuda")
     if d == "amd" or d == "hip" or d == "rocm":
         return String("hip")
     if d == "apple" or d == "metal":
         return String("metal")
-    return String("cpu")
+    return d
 
 
-def probe_device_context(device: String) raises -> String:
+def probe_device_context(device: String, quiet: Bool = False) raises -> String:
     """Try DeviceContext for the selected API; return backend label used."""
     var api = _device_api(device)
     comptime if not has_accelerator():
@@ -88,7 +129,8 @@ def probe_device_context(device: String) raises -> String:
             _ = ctx.api()
             return String("devicecontext-" + api)
         except e:
-            print("DeviceContext(", api, ") unavailable: ", e)
+            if not quiet:
+                print("DeviceContext(", api, ") unavailable: ", e)
             return String("host-fallback")
 
 

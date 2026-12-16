@@ -38,14 +38,16 @@ The published host runtime is separate from a pixi checkout. See [Release 0.1.0-
 | Linux ARM64 | pixi platform `linux-aarch64` |
 | macOS Apple Silicon | pixi platform `osx-arm64` |
 
-Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, and `amd`. GoliathAlign is ready and validated on CPU, NVIDIA, and AMD hardware, and awaits hardware availability for testing on the remaining target platforms (Apple, AWS Trainium, Google TPU, Broadcom).
+Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, `amd`, `apple`, and MAX hardware plugin API names (`opencl`, `qualcomm`, `tpu`, `trainium`, `broadcom`, or `plugin:<api>`). GoliathAlign is ready and validated on CPU, NVIDIA, and AMD hardware, passes through Modular's `DeviceContext` plugin interface, and awaits hardware availability for testing on Apple Silicon, AWS Trainium, Google TPU, and Broadcom plugins.
 
 | Device | Kernel label | `DeviceContext` API |
 |--------|--------------|---------------------|
-| `nvidia` | `nvidia:sm_90` | `cuda` |
+| `nvidia` | `nvidia:sm_90` (or `-target_accelerator`) | `cuda` |
 | `amd` | `amdgpu:gfx942`, or `amdgpu:` plus `METHYLGRAPHER_AMDGPU_ARCH` | `hip` |
+| `apple` | `apple-m` | `metal` |
+| `<plugin>` / `plugin:<api>` | `<api>` (or `-target_accelerator`) | `<api>` |
 | `cpu` | host | `cpu` |
-| `auto` | NVIDIA, then AMD, then CPU | probed in that order |
+| `auto` | NVIDIA, AMD, Apple, installed MAX plugins, then CPU | probed in that order |
 
 `auto` tries `DeviceContext`, then `nvidia-smi`, then `rocm-smi` / `rocminfo`. A checkout compile with `METHYLGRAPHER_ENGINE=mojo` passes `--target-accelerator`. The default target is `nvidia:sm_90`. If `METHYLGRAPHER_AMDGPU_ARCH` is set and no target override is set, the target is `amdgpu:$METHYLGRAPHER_AMDGPU_ARCH`. Override either choice with `METHYLGRAPHER_TARGET_ACCELERATOR`.
 

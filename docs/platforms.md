@@ -6,7 +6,7 @@ The pixi environment is solved for `linux-64`, `linux-aarch64`, and `osx-arm64`.
 
 ## Devices
 
-Device strings are `auto`, `cpu`, `nvidia`, and `amd`. Flags: `-device` on `MojoFq2bamMeth` and `MojoGiraffe`. Environment: `METHYLGRAPHER_ALIGN_DEVICE` (linear default) and `METHYLGRAPHER_GIRAFFE_DEVICE` (graph seed path).
+Device strings accept `auto`, built-in accelerators (`cpu`, `nvidia`, `amd`, `apple`, or `cuda`/`hip`/`rocm`/`metal`), and MAX hardware plugin API names (`opencl`, `qualcomm`, `tpu`, `trainium`, `broadcom`, or `plugin:<api>`). Flags: `-device` and `-target_accelerator` across `MojoFq2bamMeth`, `MojoGiraffe`, `MojoLongReadAlign`, and `MojoMotifProfile`. Environment: `METHYLGRAPHER_ALIGN_DEVICE` (linear default) and `METHYLGRAPHER_GIRAFFE_DEVICE` (graph seed path).
 
 `gpu-common/src/gpu_kernels.mojo` labels kernels as follows.
 
@@ -14,11 +14,13 @@ Device strings are `auto`, `cpu`, `nvidia`, and `amd`. Flags: `-device` on `Mojo
 |---------|-------|-------------------------------|
 | `nvidia` or `cuda` | `nvidia:sm_90` | `cuda` |
 | `amd`, `hip`, or `rocm` | `amdgpu:gfx942` | `hip` |
-| anything else, including `cpu` | `cpu` | `cpu` |
+| `apple` or `metal` | `apple-m` | `metal` |
+| `<plugin>` or `plugin:<plugin>` (e.g. `opencl`, `qualcomm`, `tpu`, `trainium`, `broadcom`) | `<plugin>` (or `-target_accelerator`) | `<plugin>` |
+| `cpu` | `cpu` | `cpu` |
 
 For AMD, a non-empty `METHYLGRAPHER_AMDGPU_ARCH` replaces `gfx942` (`amdgpu:` concatenated with that value).
 
-`auto` (`gpu-common/src/gpu_device.mojo`) probes CUDA `DeviceContext`, then HIP `DeviceContext`, then `nvidia-smi -L`, then `rocm-smi --showproductname`, then `rocminfo`, and otherwise selects CPU.
+`auto` (`gpu-common/src/gpu_device.mojo`) probes `DeviceContext` for `nvidia`, `amd`, `apple`, and installed MAX hardware plugins (`qualcomm`, `opencl`, `trainium`, `tpu`, `broadcom`), then falls back to `nvidia-smi -L`, `rocm-smi --showproductname`, and `rocminfo`, and otherwise selects CPU.
 
 `METHYLGRAPHER_GPU_REQUIRE` empty or `1` fails the NVIDIA/AMD path when `DeviceContext` cannot be created. `0` allows a host seed extract. The value `1`, `true`, `yes`, or `on` also refuses the linear BWA fallback.
 
@@ -70,8 +72,8 @@ Both long-read actions run their compute in Mojo by default:
 
 `longread/python/longread_align.py` and `motif_profile.py` only do I/O (samtools, HDF5, JSON) and small candidate bookkeeping. MM:Z / ML:B:C tags are copied verbatim on both strands. The engine binary is built once per source hash into `GOLIATH_ALIGN_MOJO_CACHE` (default: system temp dir).
 
-The executed backend is recorded honestly as `engine_backend` (`mojo-cpu`, `mojo-cuda`, or `mojo-rocm`) plus a per-stage `engine_report` in `*.alignment_metrics.json` and `*.motifs_summary.json`. Pinning `-device nvidia|amd` fails when no DeviceContext opens; there is no silent CPU or Python fallback. The pure-Python reference engines stay available only when asked for explicitly (`-mapper python`, `-engine python`) and are labelled `python_reference`.
+The executed backend is recorded honestly as `engine_backend` (`mojo-cpu`, `mojo-cuda`, `mojo-rocm`, `mojo-metal`, or `mojo-<plugin>`) plus a per-stage `engine_report` in `*.alignment_metrics.json` and `*.motifs_summary.json`. Pinning a non-CPU `-device` fails when no `DeviceContext` opens; there is no silent CPU or Python fallback. The pure-Python reference engines stay available only when asked for explicitly (`-mapper python`, `-engine python`) and are labelled `python_reference`.
 
 ### Hardware coverage
 
-GoliathAlign's Mojo implementation targets every platform Modular supports (NVIDIA, AMD, Apple, AWS Trainium, Google TPU, Broadcom, and others as Modular adds them), because the kernels go through MAX `DeviceContext` rather than vendor-specific code. Direct hardware testing so far covers CPU, NVIDIA and AMD, which is the hardware available to us; we make no benchmark claims for platforms we have not tested.
+GoliathAlign's Mojo implementation targets every platform Modular supports via built-in `DeviceContext` (`cpu`, `cuda`, `hip`, `metal`) and Modular's MAX hardware plugin architecture (`opencl`, `qualcomm`, and upcoming AWS Trainium, Google TPU, Broadcom, and vendor plugins), using explicit `-device` / `-target_accelerator` flags and runtime `DeviceContext(api=...)` dispatch rather than vendor-specific host code. Direct hardware testing so far covers CPU, NVIDIA, and AMD, which is the hardware available to us; we make no benchmark claims for platforms we have not tested.
