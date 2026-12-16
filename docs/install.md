@@ -35,12 +35,12 @@ A git checkout and the jammy tarball do not start the same way.
 
 | Tree | Default process | Other process |
 |------|-----------------|---------------|
-| Checkout `bin/methylGrapher` | `pixi run python -m engine.cli` | `METHYLGRAPHER_ENGINE=mojo` runs `mojo run --target-accelerator … methylgrapher/src/main.mojo` |
+| Checkout `bin/methylGrapher` | `pixi run python -m engine.cli` | `METHYLGRAPHER_ENGINE=mojo` runs cached AOT `mojo build --target-accelerator … methylgrapher/src/main.mojo` when a C linker is available, or falls back to `mojo run` |
 | Jammy `goliath-align/bin/methylGrapher` | Bundled `mojo src/main.mojo` when `mojo-env/bin/mojo` exists | `METHYLGRAPHER_MCALL_ENGINE=python` runs `python -m engine.cli`. The same Python command is the fallback when `mojo` is absent |
 
 `MojoFq2bamMeth` on either launcher ends in `fq2bam-meth/python/fq2bam_meth.py` (copied to `engine/fq2bam_meth.py` in a flat tree or in the tarball). The map kernel is still `linear_mapper.mojo`.
 
-The checkout's Mojo launch defaults `--target-accelerator` to `nvidia:sm_90`. If `METHYLGRAPHER_AMDGPU_ARCH` is set and `METHYLGRAPHER_TARGET_ACCELERATOR` is empty, the target is `amdgpu:$METHYLGRAPHER_AMDGPU_ARCH`. Set `METHYLGRAPHER_TARGET_ACCELERATOR` to pick a label yourself (`nvidia:sm_90` or `amdgpu:gfx942`).
+The checkout's Mojo launch picks `--target-accelerator` in order from explicit `-target_accelerator` CLI flags, `METHYLGRAPHER_TARGET_ACCELERATOR`, `amdgpu:$METHYLGRAPHER_AMDGPU_ARCH`, or host autodetection (`apple-m` on Darwin `arm64`, `nvidia-smi` compute capability, `rocminfo` `gfx*` ISA, defaulting to `nvidia:sm_90`). Set `-target_accelerator` on the CLI (or `METHYLGRAPHER_TARGET_ACCELERATOR` in automation) for explicit targets such as `nvidia:sm_90`, `amdgpu:gfx942`, `apple-m`, or a MAX plugin target (`opencl`, `qualcomm:aic100`, etc.).
 
 ## Tools the commands call
 
@@ -59,7 +59,7 @@ pixi run python -m pytest   # full Python suite
 pixi run help               # Mojo CLI help text
 ```
 
-Python on `PYTHONPATH` for a checkout is `methylgrapher`, `giraffe/scripts`, `giraffe/python`, `fq2bam-meth/python`, and `gpu-common/python`. `bin/methylGrapher` exports that path before it starts.
+Python on `PYTHONPATH` for a checkout is `methylgrapher`, `giraffe/scripts`, `giraffe/python`, `fq2bam-meth/python`, `longread/python`, and `gpu-common/python`. `bin/methylGrapher` exports that path before it starts.
 
 ## Names the runtime still accepts
 

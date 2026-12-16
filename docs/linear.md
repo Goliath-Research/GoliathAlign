@@ -50,7 +50,10 @@ Optional:
 | Flag | Default |
 |------|---------|
 | `-t` | `METHYLGRAPHER_BWA_THREADS` or 16. Threads for BWA and for `samtools sort` / `markdup`. The Mojo `fm` mapper does not use this as a map-thread count. |
-| `-device` | `METHYLGRAPHER_ALIGN_DEVICE` or `auto` |
+| `-device` | `METHYLGRAPHER_ALIGN_DEVICE` or `auto` (`cpu`, `nvidia`, `amd`, `apple`, or MAX plugin `<api>` / `plugin:<api>`) |
+| `-target_accelerator` | Explicit `--target-accelerator` forwarded to `mojo build` / `mojo run` (e.g. `nvidia:sm_90`, `amdgpu:gfx942`, `apple-m`, `opencl`) |
+| `-bam_writer` | `mojo` (default pure-Mojo parallel BGZF via `linear_bgzf.mojo` on `fm` one-shot) or `python` (`bam_emit.py`) |
+| `--no-aot` | Disable cached AOT `mojo build` binary reuse and run via `mojo run` |
 | `-work_dir` | A new temporary directory `mojo_fq2bam_*` |
 | `-k` | `METHYLGRAPHER_LINEAR_K` or 15 |
 | `-cache_dir` | Resolved as above |
@@ -61,7 +64,7 @@ The command returns an error if `samtools` is not on `PATH`.
 
 | File | When |
 |------|------|
-| The `-out_bam` path | Always, when the run finishes. `fm` moves the mapper's coordinate-sorted, duplicate-marked BAM into place and runs `samtools index`. Other mappers run `samtools fixmate -m`, `sort -l 1`, and, unless `METHYLGRAPHER_LINEAR_MARKDUP` is `0` / `false` / `no` / `off`, `markdup`, then `index`. |
+| The `-out_bam` path | Always, when the run finishes. `fm` converts FASTQ with SIMD (`linear_fastq.mojo`), writes coordinate-sorted, duplicate-marked BGZF directly in Mojo (`linear_bgzf.mojo`, or Python `bam_emit.py` with `-bam_writer python`), and runs `samtools index` (`.bai`). Other mappers run `samtools fixmate -m`, `sort -l 1`, and, unless `METHYLGRAPHER_LINEAR_MARKDUP` is `0` / `false` / `no` / `off`, `markdup`, then `index`. |
 | `<sample_id>.json` next to the BAM | Parabricks-shaped metrics. `engine` is `mojo_fq2bam_meth`. `mapper` is `mojo`, `bwa`, or `bwa_fallback`. `metrics_source` is `samtools+placeholders`. |
 | `<out_qc_dir>/alignment_summary.json` | Parsed `flagstat`, `samtools stats` SN fields, and `mapper` |
 | `<out_qc_dir>/<sample_id>.json` | Copy of the metrics file |
