@@ -55,16 +55,16 @@ Native command on the Mojo CLI (`METHYLGRAPHER_ENGINE=mojo`, or the jammy launch
 
 ```text
 methylGrapher MojoGiraffe -gfa <gfa> -fq1 <fastq> -out_gaf <path>
-    [-fq2 <fastq>] [-device auto|cpu|nvidia|amd] [-k <kmer>]
+    [-fq2 <fastq>] [-device auto|cpu|nvidia|amd|apple|<plugin>] [-k <kmer>]
 
 methylGrapher MojoGiraffe -gbz <gbz> -dist <dist> -min <min>
     [-zipcodes <zip>] -fq1 <fastq> [-fq2 <fastq>] -out_gaf <path>
-    [-device auto|cpu|nvidia|amd] [-k <kmer>]
+    [-device auto|cpu|nvidia|amd|apple|<plugin>] [-k <kmer>]
 ```
 
 `-out_sam <path> -segment_offsets <dir>` switches emission to linear SAM (`GOLIATH_ALIGN_EMIT=sam`). The GAF path is the one `MethylCall` reads.
 
-The GBZ stream map (`giraffe/src/giraffe_stream_map.mojo`) prints `target=` from `kernel_target_label` (`nvidia:sm_90` or `amdgpu:gfx942` unless `METHYLGRAPHER_AMDGPU_ARCH` is set). AMD measurement notes are in `giraffe/docs/ROCM_GIRAFFE_GATES.md`.
+The GBZ stream map (`giraffe/src/giraffe_stream_map.mojo`) prints `target=` from `kernel_target_label` (`nvidia:sm_90`, `amdgpu:gfx942` unless `METHYLGRAPHER_AMDGPU_ARCH` is set, `apple-m`, or the MAX plugin API target). AMD measurement notes are in `giraffe/docs/ROCM_GIRAFFE_GATES.md`.
 
 ## MethylCall, MergeCpG, ConversionRate
 

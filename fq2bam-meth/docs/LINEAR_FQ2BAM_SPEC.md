@@ -33,12 +33,14 @@ Mapping is **native Mojo** (index + seed → extend), not a BWA wrap.
 
 | Device | Kernel target | API |
 |--------|---------------|-----|
-| `nvidia` | `nvidia:sm_90` | `DeviceContext(api="cuda")` |
-| `amd` | `amdgpu:gfx942` (or `METHYLGRAPHER_AMDGPU_ARCH`) | `DeviceContext(api="hip")` |
+| `nvidia` / `cuda` | `nvidia:sm_90` (or `-target_accelerator`) | `DeviceContext(api="cuda")` |
+| `amd` / `hip` / `rocm` | `amdgpu:gfx942` (or `METHYLGRAPHER_AMDGPU_ARCH` / `-target_accelerator`) | `DeviceContext(api="hip")` |
+| `apple` / `metal` | `apple-m` | `DeviceContext(api="metal")` |
+| `<plugin>` / `plugin:<api>` | `<api>` (or `-target_accelerator`) | `DeviceContext(api="<api>")` |
 | `cpu` | host | `DeviceContext(api="cpu")` |
-| `auto` | prefer NVIDIA → AMD → CPU | via `giraffe_device.select_device` |
+| `auto` | NVIDIA → AMD → Apple → installed MAX plugins → CPU | via `gpu_device.select_device` |
 
-DeviceContext for nvidia/amd: empty/`1` `METHYLGRAPHER_GPU_REQUIRE` fails closed on create failure; set `=0` to allow host seed extract. BWA fallback is blocked only when REQUIRE is **explicitly** on (`1`/`true`/…).
+DeviceContext for non-CPU targets: empty/`1` `METHYLGRAPHER_GPU_REQUIRE` fails closed on create failure; set `=0` to allow host seed extract. BWA fallback is blocked only when REQUIRE is **explicitly** on (`1`/`true`/…).
 
 ## CLI
 
@@ -46,10 +48,11 @@ DeviceContext for nvidia/amd: empty/`1` `METHYLGRAPHER_GPU_REQUIRE` fails closed
 bin/methylGrapher MojoFq2bamMeth \
   -fq1 R1.fastq.gz -fq2 R2.fastq.gz -ref GRCh38.fa \
   -out_bam sample.bam -out_qc_dir sample_qc -sample_id SAMPLE \
-  -device auto -t 16 -k 15
+  -device auto -t 16 -k 15 [-target_accelerator TARGET] [-bam_writer mojo|python] [--no-aot]
 ```
 
-- Dual-ship: default Python engine and `METHYLGRAPHER_ENGINE=mojo` both call `engine.fq2bam_meth`.
+- Dual-ship: default Python engine and `METHYLGRAPHER_ENGINE=mojo` both call `engine.fq2bam_meth` (and reuse a cached AOT `linear_mapper` binary unless `--no-aot` is set or no C linker is available).
+- `-bam_writer`: `mojo` (default pure-Mojo parallel BGZF via `linear_bgzf.mojo`) or `python` (`bam_emit.py`).
 - `-t` applies to BWA fallback / `samtools sort` (Mojo mapper has no thread flag).
 - `-k` sets Mojo linear k-mer size (default `METHYLGRAPHER_LINEAR_K` / 15).
 
@@ -81,8 +84,9 @@ bin/methylGrapher MojoFq2bamMeth \
 | `src/linear_gpu_speed.mojo` | **Speed** GPU engine (opt-in k-mer consensus) |
 | `src/linear_fm_index.mojo` | BWA 0.7 FM-index mmap (`.bwt/.sa/.pac/.ann`) |
 | `src/linear_gpu_fm.mojo` | **FM** GPU engine (default; BWA-MEM-style) |
-| `src/linear_fastq.mojo` | FM BAM-path bulk FASTQ (pigz fd + libc `read` + C2T/G2A arena) |
-| `src/linear_mapper.mojo` | streaming map; dispatches parity / speed / fm; orchestrator writes BAM |
+| `src/linear_fastq.mojo` | FM BAM-path bulk FASTQ (pigz fd + libc `read` + SIMD C2T/G2A arena) |
+| `src/linear_bgzf.mojo` | Pure-Mojo BAM header + parallel BGZF writer (`OwnedDLHandle("libz.so.1")`) |
+| `src/linear_mapper.mojo` | streaming map; dispatches parity / speed / fm; emits BAM via `MojoBamWriter` or Python orchestrator |
 | `engine/fq2bam_meth.py` | convert, invoke Mojo, BWA fallback, samtools, QC |
 
 ## Performance gates

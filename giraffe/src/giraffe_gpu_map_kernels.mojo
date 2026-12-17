@@ -11,6 +11,7 @@ from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
 from align_errors import AlignIoError, FastqFormatError, GpuBackendError
+from gpu_kernels import _device_api
 from giraffe_fastq import giraffe_fq_read_header_seq
 from giraffe_gaf_emit import append_gaf_hits
 from giraffe_gpu_index import (
@@ -686,12 +687,8 @@ def gpu_native_stream_loop(
             out_valid[unsafe_offset=tid] = 1
 
         # ---- single DeviceContext session ----
-        # Mojo NVIDIA backend token is "cuda"; AMD is "hip". We do not call the
-        # CUDA Runtime from app code — uploads use DeviceContext enqueue_copy.
-        var api = String("cuda")
-        var dlow = dev.lower()
-        if dlow == "amd" or dlow == "hip" or dlow == "rocm":
-            api = String("hip")
+        # Resolve backend token via gpu_kernels._device_api (cuda/hip/metal/MAX plugins).
+        var api = _device_api(dev)
         var meta = gpu_index_meta_from(min_idx, pack)
         log_gpu_index_resident(meta)
         require_gpu_index_capacity(meta, dev)

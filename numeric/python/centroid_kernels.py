@@ -52,6 +52,13 @@ def require_device() -> str:
             "gpu_backend=mojo requires DeviceContext HIP "
             f"(device={device} backend={backend})"
         )
+    if device not in {"", "auto", "cpu", "nvidia", "cuda", "amd", "hip", "rocm"} and not (
+        backend.startswith("devicecontext-") and backend != "devicecontext-cpu"
+    ):
+        raise RuntimeError(
+            f"gpu_backend=mojo requires a DeviceContext accelerator backend for "
+            f"device={device} (got backend={backend})"
+        )
     return backend
 
 

@@ -18,5 +18,5 @@ Active code lives in:
 | `alignments.py` | `engine/alignments.py` + `src/align.mojo` / `engine/align_backends.py` |
 | `gfa.py` | `engine/gfa.py` + `src/gfa.mojo` |
 | `mcall.py` | `engine/mcall.py` + `src/mcall.mojo` / `mcall_core.mojo` |
-| `longread.py` | `src/legacy_scaffold/longread.mojo` (not on the active cutover path) |
+| `longread.py` | Replaced by `longread/` (`MojoLongReadAlign` / `MojoMotifProfile`, native Mojo by default) |
 | `mgmp.py` | `engine/mgmp.py` (experimental; unused by the CLI) |

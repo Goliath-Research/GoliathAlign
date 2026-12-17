@@ -13,7 +13,12 @@ from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
 from gpu_device import select_device
-from gpu_kernels import _device_api, kernel_target_label, probe_device_context
+from gpu_kernels import (
+    _device_api,
+    is_gpu_backend_label,
+    kernel_target_label,
+    probe_device_context,
+)
 from linear_extend import pair_hits, LinearHit
 from linear_gpu_locate import (
     FastqRec,
@@ -61,12 +66,10 @@ def map_fastq_dense_gpu_speed(
         " backend=",
         backend,
     )
-    if not (
-        backend.startswith("devicecontext-cuda")
-        or backend.startswith("devicecontext-hip")
-    ):
+    if not is_gpu_backend_label(backend):
         raise Error(
-            "MojoLinear GPU-speed needs DeviceContext cuda/hip, got " + backend
+            "MojoLinear GPU-speed needs a DeviceContext accelerator backend, got "
+            + backend
         )
 
     comptime if not has_accelerator():

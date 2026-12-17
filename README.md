@@ -1,6 +1,6 @@
 # GoliathAlign
 
-GoliathAlign is a standalone bisulfite alignment toolkit. It maps whole-genome bisulfite reads on Linux x86-64 and ARM64, using CPU, NVIDIA CUDA, or AMD HIP through Mojo `DeviceContext`. The linear aligner, `MojoFq2bamMeth`, follows the directional C→T / G→A method used by [bwa-meth](https://github.com/brentp/bwa-meth) and by NVIDIA Clara Parabricks `fq2bam_meth`. The same install aligns reads to converted genome graphs and calls methylation from the resulting GAF.
+GoliathAlign is a standalone Mojo 1.4 / MAX 27.1 alignment toolkit. It runs on Linux x86-64, Linux ARM64, and macOS Apple Silicon across CPU, NVIDIA CUDA, AMD HIP, Apple Metal, and MAX hardware plugins through Mojo `DeviceContext`. The linear aligner, `MojoFq2bamMeth`, follows the directional C→T / G→A method used by [bwa-meth](https://github.com/brentp/bwa-meth) and by NVIDIA Clara Parabricks `fq2bam_meth` using SIMD-vectorized FASTQ conversion and a pure-Mojo parallel BGZF BAM writer. The same install aligns reads to converted genome graphs (`Align` / `MojoGiraffe`), calls methylation from GAF (`MethylCall`), and runs Nanopore long-read alignment and bacterial RM-motif profiling (`MojoLongReadAlign` / `MojoMotifProfile`).
 
 The command name is `methylGrapher`. Mojo is the implementation language. The pixi workspace in [`pixi.toml`](pixi.toml) is still named `mojo-align` and records version `0.1.0`. This tree was previously published as `mojo-align`. The GitHub repository is [Goliath-Research/GoliathAlign](https://github.com/Goliath-Research/GoliathAlign).
 
@@ -38,16 +38,18 @@ The published host runtime is separate from a pixi checkout. See [Release 0.1.0-
 | Linux ARM64 | pixi platform `linux-aarch64` |
 | macOS Apple Silicon | pixi platform `osx-arm64` |
 
-Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, and `amd`. GoliathAlign is ready and validated on CPU, NVIDIA, and AMD hardware, and awaits hardware availability for testing on the remaining target platforms (Apple, AWS Trainium, Google TPU, Broadcom).
+Host architecture is independent of the compute device. `-device` and `METHYLGRAPHER_ALIGN_DEVICE` accept `auto`, `cpu`, `nvidia`, `amd`, `apple`, and MAX hardware plugin API names (`opencl`, `qualcomm`, `tpu`, `trainium`, `broadcom`, or `plugin:<api>`). GoliathAlign is ready and validated on CPU, NVIDIA, and AMD hardware, passes through Modular's `DeviceContext` plugin interface, and awaits hardware availability for testing on Apple Silicon, AWS Trainium, Google TPU, and Broadcom plugins.
 
 | Device | Kernel label | `DeviceContext` API |
 |--------|--------------|---------------------|
-| `nvidia` | `nvidia:sm_90` | `cuda` |
+| `nvidia` | `nvidia:sm_90` (or `-target_accelerator`) | `cuda` |
 | `amd` | `amdgpu:gfx942`, or `amdgpu:` plus `METHYLGRAPHER_AMDGPU_ARCH` | `hip` |
+| `apple` | `apple-m` | `metal` |
+| `<plugin>` / `plugin:<api>` | `<api>` (or `-target_accelerator`) | `<api>` |
 | `cpu` | host | `cpu` |
-| `auto` | NVIDIA, then AMD, then CPU | probed in that order |
+| `auto` | NVIDIA, AMD, Apple, installed MAX plugins, then CPU | probed in that order |
 
-`auto` tries `DeviceContext`, then `nvidia-smi`, then `rocm-smi` / `rocminfo`. A checkout compile with `METHYLGRAPHER_ENGINE=mojo` passes `--target-accelerator`. The default target is `nvidia:sm_90`. If `METHYLGRAPHER_AMDGPU_ARCH` is set and no target override is set, the target is `amdgpu:$METHYLGRAPHER_AMDGPU_ARCH`. Override either choice with `METHYLGRAPHER_TARGET_ACCELERATOR`.
+`auto` tries `DeviceContext` across built-in (`cuda`, `hip`, `metal`) and MAX plugin APIs (`qualcomm`, `opencl`, `trainium`, `tpu`, `broadcom`), then falls back to `nvidia-smi`, `rocm-smi`, and `rocminfo`. A checkout compile with `METHYLGRAPHER_ENGINE=mojo` passes `--target-accelerator`, checking explicit `-target_accelerator` CLI flags first, then `METHYLGRAPHER_TARGET_ACCELERATOR`, then host autodetection (`apple-m` on Darwin arm64, `nvidia-smi` compute capability, `rocminfo` `gfx*` ISA, or `nvidia:sm_90`), and caches an AOT binary automatically when a C linker (`cc`/`gcc`/`clang`) is present.
 
 Names this tree reads first are `GOLIATH_ALIGN_*` and the directory `/opt/goliath-align`. `MOJO_ALIGN_*`, `METHYLGRAPHER_MOJO_*`, `/opt/mojo-align`, and `/opt/methylgrapher-mojo` still resolve, and the process prints a deprecation warning.
 
@@ -55,16 +57,17 @@ Names this tree reads first are `GOLIATH_ALIGN_*` and the directory `/opt/goliat
 
 | Path | Role |
 |------|------|
-| `gpu-common/` | Device selection, seed kernels, HBM preflight |
-| `fq2bam-meth/` | Linear WGBS mapper (`MojoFq2bamMeth`) |
+| `gpu-common/` | Device selection, MAX plugin dispatch, seed kernels, HBM preflight |
+| `fq2bam-meth/` | Linear WGBS mapper (`MojoFq2bamMeth`), SIMD FASTQ, parallel BGZF BAM |
 | `giraffe/` | Graph mapper (`MojoGiraffe`, GBZ stream map) |
+| `longread/` | Nanopore long-read aligner (`MojoLongReadAlign`) & RM motif profiler (`MojoMotifProfile`) |
 | `methylgrapher/` | `methylGrapher` CLI, `Align`, methylation calling |
 | `numeric/` | DeviceContext centroid-stream kernels |
 
 Mojo include paths, also set by `bin/methylGrapher`:
 
 ```text
--I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src -I numeric/src
+-I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I longread/src -I methylgrapher/src -I numeric/src
 ```
 
 ## Linear alignment
@@ -82,7 +85,7 @@ The mapper writes:
 
 | Output | Contents |
 |--------|----------|
-| `-out_bam` | BAM. The default `fm` engine writes coordinate-sorted, duplicate-marked BGZF and then runs `samtools index` (`.bai`). `parity`, `speed`, and `bwa` run `samtools fixmate`, `sort`, and `markdup` first. |
+| `-out_bam` | BAM. The default `fm` engine writes coordinate-sorted, duplicate-marked BGZF directly in Mojo (`linear_bgzf.mojo`; switchable via `-bam_writer mojo|python`) and then runs `samtools index` (`.bai`). `parity`, `speed`, and `bwa` run `samtools fixmate`, `sort`, and `markdup` first. |
 | `-out_bam` parent `/ <sample_id>.json` | Parabricks-shaped metrics (`engine` is `mojo_fq2bam_meth`) |
 | `-out_qc_dir/alignment_summary.json` | `flagstat`, `samtools stats`, and the mapper name |
 | `-out_qc_dir/<sample_id>.json` | Copy of the metrics JSON |

@@ -5,6 +5,7 @@ from std.collections import List
 from std.python import Python
 from std.sys import has_accelerator
 
+from gpu_kernels import _device_api, is_gpu_backend_label
 from giraffe_gpu_kernels import (
     kernel_target_label,
     probe_device_context,
@@ -339,12 +340,8 @@ def minimizers_batch_devicecontext(
             hashes_r[unsafe_offset=idx] = key
             valid[unsafe_offset=idx] = 1
 
-        if backend.startswith("devicecontext-cuda") or backend.startswith(
-            "devicecontext-hip"
-        ):
-            var api = String("cuda")
-            if resolved == "amd" or resolved == "hip" or resolved == "rocm":
-                api = String("hip")
+        if is_gpu_backend_label(backend):
+            var api = _device_api(resolved)
             var ctx = DeviceContext(api=api)
             var n_reads = len(seqs)
             if n_reads == 0:

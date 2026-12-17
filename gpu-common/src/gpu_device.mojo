@@ -1,10 +1,12 @@
 # Portable device selection for Align seed kernels (gpu-common).
 
 from std.collections import List
+from std.os import getenv
 from std.python import Python
 
 from align_errors import GpuBackendError, validate_align_device_name
 from gpu_kernels import (
+    is_gpu_backend_label,
     kernel_target_label,
     probe_device_context,
     seed_kmers_on_device,
@@ -15,29 +17,36 @@ from gpu_kmer import extract_kmers
 comptime DEVICE_CPU = "cpu"
 comptime DEVICE_NVIDIA = "nvidia"
 comptime DEVICE_AMD = "amd"
+comptime DEVICE_APPLE = "apple"
 
 
 def select_device(requested: String) raises -> String:
     var req = requested.lower()
     if req == "" or req == "auto":
-        var os_mod = Python.import_module("os")
         # align_device is the dual-Align contract alias; giraffe_device remains supported.
-        var env = String(os_mod.environ.get("METHYLGRAPHER_GIRAFFE_DEVICE", ""))
+        var env = getenv("METHYLGRAPHER_GIRAFFE_DEVICE", "")
         if env == "":
-            env = String(os_mod.environ.get("METHYLGRAPHER_ALIGN_DEVICE", "auto"))
+            env = getenv("METHYLGRAPHER_ALIGN_DEVICE", "auto")
         req = env.lower()
         if req == "":
             req = String("auto")
     if req == "auto":
-        # Prefer a DeviceContext that actually opens (cuda then hip), then
-        # fall back to presence of nvidia-smi / rocm-smi. Callers should
-        # pass -device auto; do not hardcode nvidia|amd at the CLI.
-        var cuda_probe = probe_device_context(String(DEVICE_NVIDIA))
-        if cuda_probe.startswith("devicecontext-cuda"):
-            return String(DEVICE_NVIDIA)
-        var hip_probe = probe_device_context(String(DEVICE_AMD))
-        if hip_probe.startswith("devicecontext-hip"):
-            return String(DEVICE_AMD)
+        # Prefer a built-in or MAX plugin DeviceContext that opens cleanly,
+        # then fall back to nvidia-smi / rocm-smi / rocminfo before CPU.
+        var candidates: List[String] = [
+            String(DEVICE_NVIDIA),
+            String(DEVICE_AMD),
+            String(DEVICE_APPLE),
+            String("qualcomm"),
+            String("opencl"),
+            String("trainium"),
+            String("tpu"),
+            String("broadcom"),
+        ]
+        for cand in candidates:
+            var probe = probe_device_context(cand, quiet=True)
+            if is_gpu_backend_label(probe):
+                return cand
         var sp = Python.import_module("subprocess")
         var shutil = Python.import_module("shutil")
         if shutil.which("nvidia-smi") is not None:
@@ -64,8 +73,7 @@ def select_device(requested: String) raises -> String:
 def require_device_or_raise(device: String) raises -> String:
     """Resolve device and optionally fail closed when GPU context is required."""
     var resolved = select_device(device)
-    var os_mod = Python.import_module("os")
-    var require = String(os_mod.environ.get("METHYLGRAPHER_GPU_REQUIRE", "")).lower()
+    var require = getenv("METHYLGRAPHER_GPU_REQUIRE", "").lower()
     var backend = probe_device_context(resolved)
     print(
         "MojoGiraffe device=",
@@ -77,20 +85,18 @@ def require_device_or_raise(device: String) raises -> String:
     )
     if resolved == DEVICE_CPU:
         return resolved
-    if backend.startswith("devicecontext-cuda") or backend.startswith(
-        "devicecontext-hip"
-    ):
+    if is_gpu_backend_label(backend):
         return resolved
-    # Driver <580 without ptxas → host-fallback. Fail closed when required or
-    # when operator pins nvidia/amd explicitly with REQUIRE=1 (default on for
-    # non-cpu pins so silent CPU map cannot masquerade as GPU Giraffe).
+    # Driver <580 without ptxas or missing MAX plugin → host-fallback. Fail closed
+    # when required or when operator pins a non-CPU backend explicitly.
     if require == "" or require == "1" or require == "true" or require == "yes":
-        if resolved == DEVICE_NVIDIA or resolved == DEVICE_AMD:
+        if resolved != DEVICE_CPU:
             raise GpuBackendError(
                 resolved,
                 backend,
-                "DeviceContext unavailable. Set MODULAR_NVPTX_COMPILER_PATH to system ptxas "
-                + "(NVIDIA driver <580) or upgrade driver ≥580; "
+                "DeviceContext unavailable. Ensure the NVIDIA/AMD/Apple driver or MAX hardware plugin for '"
+                + resolved
+                + "' is installed (older NVIDIA drivers <580 need MODULAR_NVPTX_COMPILER_PATH=ptxas); "
                 + "or set METHYLGRAPHER_GPU_REQUIRE=0 to allow host fallback.",
             ).to_error()
     print("WARNING: GPU DeviceContext unavailable; continuing on host kernels")
@@ -114,8 +120,7 @@ def extract_kmers_batch(
     try:
         return seed_kmers_on_device(resolved, seqs, k)
     except e:
-        var os_mod = Python.import_module("os")
-        var require = String(os_mod.environ.get("METHYLGRAPHER_GPU_REQUIRE", "")).lower()
+        var require = getenv("METHYLGRAPHER_GPU_REQUIRE", "").lower()
         if require == "" or require == "1" or require == "true" or require == "yes":
             raise GpuBackendError(
                 resolved,

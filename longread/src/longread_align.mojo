@@ -3,11 +3,12 @@
 # Mojo host loop for CPU. Used by longread_mapper.mojo (MojoLongReadAlign engine).
 
 from std.collections import List
+from std.os import getenv
 from std.python import Python, PythonObject
 from std.sys import has_accelerator
 
 from gpu_device import require_device_or_raise, select_device
-from gpu_kernels import _device_api, probe_device_context
+from gpu_kernels import _device_api, is_gpu_backend_label, probe_device_context
 
 comptime INVALID_KMER: UInt32 = 0xFFFFFFFF
 
@@ -21,9 +22,7 @@ def require_longread_device(device: String) raises -> String:
 
 
 def is_gpu_backend(backend: String) -> Bool:
-    return backend.startswith("devicecontext-cuda") or backend.startswith(
-        "devicecontext-hip"
-    )
+    return is_gpu_backend_label(backend)
 
 
 @always_inline
@@ -193,8 +192,7 @@ def _smoke_longread_align() raises:
 
 
 def main() raises:
-    var os_mod = Python.import_module("os")
-    var device = String(os_mod.environ.get("METHYLGRAPHER_ALIGN_DEVICE", "auto"))
+    var device = getenv("METHYLGRAPHER_ALIGN_DEVICE", "auto")
     var resolved = select_device(device)
     var backend = probe_device_context(resolved)
     print("longread_align probe backend=", backend)

@@ -19,6 +19,7 @@ from giraffe_fastq import giraffe_fq_close, giraffe_fq_open, giraffe_fq_read_hea
 from giraffe_gaf_emit import append_gaf_hits, close_emit, emit_footer_log, open_gaf_write
 from giraffe_sam_emit import close_qc_offsets
 from giraffe_gapless import gapless_extend_with_pack
+from gpu_kernels import is_gpu_backend_label
 from giraffe_gpu_kernels import (
     kernel_target_label,
     probe_device_context,
@@ -216,14 +217,8 @@ def _map_one(
     return _fixture_extend_small(pack, qname, seq, k)
 
 def _is_gpu_device(device: String) -> Bool:
-    var d = device.lower()
-    return (
-        d == "nvidia"
-        or d == "cuda"
-        or d == "amd"
-        or d == "hip"
-        or d == "rocm"
-    )
+    var d = String(device.strip()).lower()
+    return d != "" and d != "cpu" and d != "auto"
 
 
 
@@ -347,13 +342,7 @@ def map_fastq_stream_to_gaf(
     var paired = fq.paired
     print("mojo_stream_map fastq=linear_fastq_pipe", flush=True)
 
-    var gpu_session = (
-        _is_gpu_device(dev)
-        and (
-            backend.startswith("devicecontext-cuda")
-            or backend.startswith("devicecontext-hip")
-        )
-    )
+    var gpu_session = _is_gpu_device(dev) and is_gpu_backend_label(backend)
     var require = String(os_mod.environ.get("METHYLGRAPHER_GPU_REQUIRE", "")).lower()
     var gpu_required = (
         require == ""
@@ -363,7 +352,7 @@ def map_fastq_stream_to_gaf(
     )
     if _is_gpu_device(dev) and gpu_required and not gpu_session:
         raise Error(
-            "mojo_stream_map GPU_REQUIRE: need DeviceContext CUDA/HIP backend, got "
+            "mojo_stream_map GPU_REQUIRE: need a DeviceContext accelerator backend, got "
             + backend
             + " (host mmap locate/extend is not the production GPU path)"
         )

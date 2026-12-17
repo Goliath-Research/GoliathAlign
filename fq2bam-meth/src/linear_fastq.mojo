@@ -233,6 +233,13 @@ def _pipe_refill(mut p: FastqPipe) raises:
 def _pipe_line(mut p: FastqPipe, mut off: Int, mut n: Int) raises -> Bool:
     while True:
         var i = p.pos
+        var bp = Pointer[UInt8, ImmAnyOrigin](
+            unsafe_from_address=Int(p.buf.unsafe_ptr())
+        )
+        while i + 32 <= p.end:
+            if bp.unsafe_load[width=32](i).eq(10).reduce_or():
+                break
+            i += 32
         while i < p.end:
             if p.buf[i] == 10:
                 var s = p.pos
@@ -296,8 +303,24 @@ def _arena_push_raw(
             )
         else:
             var dst = _fq_u8(Int(a.data.unsafe_ptr()) + off)
-            var src = _fq_u8(src_addr)
+            var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=src_addr)
             var i = 0
+            if convert == 1:
+                while i + 32 <= n:
+                    var v = src.unsafe_load[width=32](i)
+                    var res = (v.eq(67) | v.eq(99)).select(
+                        SIMD[DType.uint8, 32](84), v
+                    )
+                    dst.unsafe_store[width=32](i, res)
+                    i += 32
+            elif convert == 2:
+                while i + 32 <= n:
+                    var v = src.unsafe_load[width=32](i)
+                    var res = (v.eq(71) | v.eq(103)).select(
+                        SIMD[DType.uint8, 32](65), v
+                    )
+                    dst.unsafe_store[width=32](i, res)
+                    i += 32
             while i < n:
                 dst[unsafe_offset=i] = _cvt(src[unsafe_offset=i], convert)
                 i += 1

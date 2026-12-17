@@ -12,6 +12,8 @@ The Python engine (`engine/cli.py`, methylGrapher 0.2.0 plus the Mojo cutover) a
 | `PrepareGenome` | Convert and index a GFA. [Graph alignment](graph.md) |
 | `Align` | FASTQ → `<work_dir>/alignment.gaf` |
 | `MojoFq2bamMeth` | FASTQ pair + FASTA → BAM and QC JSON. [Linear alignment](linear.md) |
+| `MojoLongReadAlign` | Nanopore uBAM/FASTQ + FASTA → coordinate-sorted BAM preserving MM/ML |
+| `MojoMotifProfile` | Bacterial gDNA methylation calls + FASTA → `motifs.h5` & summary JSON |
 | `MethylCall` | `<work_dir>/alignment.gaf` → `<work_dir>/graph.methyl` |
 | `MergeCpG` | `graph.methyl` → `<work_dir>/graph.cpg.tsv` |
 | `ConversionRate` | Print a conversion-rate estimate |
@@ -21,7 +23,7 @@ The Python engine (`engine/cli.py`, methylGrapher 0.2.0 plus the Mojo cutover) a
 
 An unknown command prints `Unknown command:` and exits 1. An argument that does not start with `-` prints `Unknown argument:` and exits 1. `MojoFq2bamMeth` is the exception: its remaining arguments are parsed by argparse (`-fq1`, `-fq2`, …).
 
-The Mojo CLI (`methylgrapher/src/main.mojo`, version string `0.1.0-mojo`) adds `MojoGiraffe` and handles `help`, `vg_check`, `Align`, `MethylCall`, `MergeCpG`, and `ConversionRate` in Mojo unless `METHYLGRAPHER_MCALL_ENGINE=python`. `PrepareGenome`, `Main`, and `MergeGAF` are forwarded to `engine.cli`. `MojoFq2bamMeth` is forwarded there as well; the map itself is `linear_mapper.mojo`.
+The Mojo CLI (`methylgrapher/src/main.mojo`, version string `0.1.0-mojo`) adds `MojoGiraffe` and handles `help`, `vg_check`, `Align`, `MethylCall`, `MergeCpG`, and `ConversionRate` in Mojo unless `METHYLGRAPHER_MCALL_ENGINE=python`. `PrepareGenome`, `Main`, and `MergeGAF` are forwarded to `engine.cli`. `MojoFq2bamMeth`, `MojoLongReadAlign`, and `MojoMotifProfile` are forwarded there as well; their hot loops run in native Mojo (`linear_mapper.mojo`, `longread_mapper.mojo`, `motif_engine.mojo`).
 
 Flags are `-key value` (one dash, even for multi-letter names). `-t` and `-thread` both set the thread count on the Python engine.
 
@@ -35,8 +37,9 @@ Flags are `-key value` (one dash, even for multi-letter names). `-t` and `-threa
 methylGrapher MojoFq2bamMeth \
   -fq1 R1.fastq.gz -fq2 R2.fastq.gz -ref ref.fa \
   -out_bam sample.bam -out_qc_dir qc -sample_id SAMPLE \
-  [-t 16] [-device auto|cpu|nvidia|amd] [-work_dir DIR] \
-  [-k 15] [-cache_dir DIR]
+  [-t 16] [-device auto|cpu|nvidia|amd|apple|<plugin>] \
+  [-target_accelerator TARGET] [-bam_writer mojo|python] [--no-aot] \
+  [-work_dir DIR] [-k 15] [-cache_dir DIR]
 ```
 
 Required flags are `-fq1`, `-fq2`, `-ref`, `-out_bam`, `-out_qc_dir`, and `-sample_id`. Outputs are listed in [Linear alignment](linear.md).
@@ -58,14 +61,28 @@ Available when the process is `main.mojo` (checkout with `METHYLGRAPHER_ENGINE=m
 
 ```text
 methylGrapher MojoGiraffe -gfa graph.gfa -fq1 R1.fastq -out_gaf out.gaf \
-  [-fq2 R2.fastq] [-device auto|cpu|nvidia|amd] [-k K]
+  [-fq2 R2.fastq] [-device auto|cpu|nvidia|amd|apple|<plugin>] [-k K]
 
 methylGrapher MojoGiraffe -gbz graph.gbz -dist graph.dist -min graph.min \
   [-zipcodes graph.zipcodes] -fq1 R1.fastq [-fq2 R2.fastq] -out_gaf out.gaf \
-  [-device auto|cpu|nvidia|amd] [-k K]
+  [-device auto|cpu|nvidia|amd|apple|<plugin>] [-k K]
 ```
 
 `-out_sam PATH -segment_offsets DIR` writes linear SAM instead of relying on a later BAM conversion.
+
+## MojoLongReadAlign and MojoMotifProfile
+
+```text
+methylGrapher MojoLongReadAlign (-in_bam reads.ubam | -fq reads.fastq.gz) \
+  -ref ref.fa -out_bam aligned.bam [-out_qc_dir qc] [-sample_id SAMPLE] \
+  [-device auto|cpu|nvidia|amd|apple|<plugin>] [-target_accelerator TARGET] \
+  [-t 4] [-k 13] [-w 5] [--mapper mojo|minimap2|python]
+
+methylGrapher MojoMotifProfile -sample_dir DIR -ref ref.fa -sample_id SAMPLE \
+  [-out_dir DIR] [-contexts m6A,m4C,5mC] [-known_motifs motifs.tsv] \
+  [-device auto|cpu|nvidia|amd|apple|<plugin>] [-target_accelerator TARGET] \
+  [--engine mojo|python]
+```
 
 ## MethylCall
 

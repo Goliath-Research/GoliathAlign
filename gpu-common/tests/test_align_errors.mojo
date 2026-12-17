@@ -71,17 +71,45 @@ def test_parse_non_negative_int_field() raises:
 
 def test_validate_align_device_name() raises:
     var norm: String
+    var apple_norm: String
+    var tpu_norm: String
+    var opencl_norm: String
+    var qualcomm_norm: String
+    var trainium_norm: String
+    var broadcom_norm: String
+    var prefixed_norm: String
     try:
         norm = validate_align_device_name("CUDA")
+        apple_norm = validate_align_device_name("Metal")
+        tpu_norm = validate_align_device_name("TPU")
+        opencl_norm = validate_align_device_name("opencl")
+        qualcomm_norm = validate_align_device_name("qualcomm")
+        trainium_norm = validate_align_device_name("trainium")
+        broadcom_norm = validate_align_device_name("broadcom")
+        prefixed_norm = validate_align_device_name("plugin:opencl")
     except AlignConfigError as e:
         raise e.to_error()
     assert_equal(norm, "nvidia")
+    assert_equal(apple_norm, "apple")
+    assert_equal(tpu_norm, "tpu")
+    assert_equal(opencl_norm, "opencl")
+    assert_equal(qualcomm_norm, "qualcomm")
+    assert_equal(trainium_norm, "trainium")
+    assert_equal(broadcom_norm, "broadcom")
+    assert_equal(prefixed_norm, "opencl")
 
-    with assert_raises(
-        check=lambda (e: AlignConfigError) -> Bool: e.key == "device"
-        and e.value == "tpu"
-    ):
-        _ = validate_align_device_name("tpu")
+    for bad in [
+        String(""),
+        String("auto"),
+        String("bad device"),
+        String("foo/bar"),
+        String("123gpu"),
+    ]:
+        var bad_copy = bad
+        with assert_raises(
+            check=lambda (e: AlignConfigError) -> Bool: e.key == "device"
+        ):
+            _ = validate_align_device_name(bad_copy)
 
 
 def test_error_formatting() raises:

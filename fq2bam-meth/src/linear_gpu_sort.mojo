@@ -8,13 +8,12 @@
 
 from std.collections import List
 from std.memory import Pointer, unsafe_memcpy
-from std.python import Python
+from std.os import getenv
 from std.sys import has_accelerator
 
 
 def _sort_tile_size(n: Int) raises -> Int:
-    var os_mod = Python.import_module("os")
-    var raw = String(os_mod.environ.get("METHYLGRAPHER_FM_SORT_TILE", "0"))
+    var raw = getenv("METHYLGRAPHER_FM_SORT_TILE", "0")
     var t = Int(raw)
     if t < 1 or t >= n:
         return n

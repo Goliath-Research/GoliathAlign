@@ -14,7 +14,13 @@ from std.time import perf_counter as _tick
 
 from align_errors import AlignIoError, FastqFormatError
 from gpu_device import select_device
-from gpu_kernels import _device_api, kernel_target_label, probe_device_context
+from gpu_kernels import (
+    _device_api,
+    is_gpu_backend_label,
+    kernel_target_label,
+    probe_device_context,
+)
+from linear_bgzf import MojoBamWriter
 from linear_extend import hit_to_sam_line, pair_hits, LinearHit
 from linear_fm_index import FmIndex, fm_prefix_from_ref
 from linear_fastq import (
@@ -163,6 +169,41 @@ def _py_batch_to_recs(
     return n1
 
 
+def _open_mojo_bam_writer(
+    index: FmIndex, path: String, bam_threads: Int = 0, bam_level: Int = -1
+) raises -> MojoBamWriter:
+    """Canonical @SQ list -> pure-Mojo parallel BGZF BAM writer."""
+    var sq_names = List[String]()
+    var sq_lens = List[Int]()
+    var seen = Set[String]()
+    var ci = 0
+    while ci < index.contig_count():
+        var canon = _canonical_contig(index.contig_name(ci))
+        if canon not in seen:
+            seen.add(canon)
+            sq_names.append(canon)
+            sq_lens.append(index.contig_length(ci))
+        ci += 1
+    var rg = _env_str("METHYLGRAPHER_RG_ID", "mojo1")
+    var sm = _env_str("METHYLGRAPHER_RG_SM", "sample")
+    var lb = _env_str("METHYLGRAPHER_RG_LB", "lib1")
+    var pl = _env_str("METHYLGRAPHER_RG_PL", "ILLUMINA")
+    var level = bam_level if bam_level >= 0 else _env_int("METHYLGRAPHER_BAM_LEVEL", 1)
+    return MojoBamWriter(
+        path,
+        sq_names,
+        sq_lens,
+        rg,
+        sm,
+        lb,
+        pl,
+        "0.1.0-mojo-fm",
+        level,
+        "coordinate",
+        bam_threads,
+    )
+
+
 def _open_bam_arena() raises -> PythonObject:
     var bam_mod = Python.import_module("bam_emit")
     return bam_mod.BamArena()
@@ -175,6 +216,57 @@ def _open_bam_run_store() raises -> PythonObject:
 
 def _gather_perm_to_writer(
     writer: PythonObject,
+    n: Int,
+    bam_arena: PythonObject,
+    perm_addr: Int,
+    rec_addr: Int,
+    len_addr: Int,
+    dup_addr: Int,
+    bam_blob_addr: Int,
+    bam_cap: Int,
+    apply_dup: Bool,
+) raises:
+    var h_perm = _u32_at(perm_addr)
+    var h_rec = _u64_at(rec_addr)
+    var h_len = _u32_at(len_addr)
+    var h_dup = _u32_at(dup_addr)
+    var n_chunks = Int(py=bam_arena.n_chunks())
+    var chunk_addrs = List[Int]()
+    var cii = 0
+    while cii < n_chunks:
+        chunk_addrs.append(Int(py=bam_arena.chunk_addr(cii)))
+        cii += 1
+    var gout = 0
+    var gi = 0
+    var bp_out = _u8_at(bam_blob_addr)
+    while gi < n:
+        var orig = Int(h_perm[unsafe_offset=gi])
+        var packed = h_rec[unsafe_offset=orig]
+        var cid = Int(packed >> 32)
+        var loc = Int(packed & 4294967295)
+        var rlen = Int(h_len[unsafe_offset=orig])
+        if gout + rlen > bam_cap:
+            writer.write_raw(bam_blob_addr, gout)
+            gout = 0
+        if rlen > bam_cap:
+            raise Error("BAM record larger than batch buffer")
+        var src = Pointer[UInt8, MutAnyOrigin](
+            unsafe_from_address=chunk_addrs[cid] + loc
+        )
+        var dst = Pointer[UInt8, MutAnyOrigin](
+            unsafe_from_address=bam_blob_addr + gout
+        )
+        unsafe_memcpy(dest=dst, src=src, count=rlen)
+        if apply_dup and Int(h_dup[unsafe_offset=orig]) != 0:
+            _or_dup_flag(bp_out, gout)
+        gout += rlen
+        gi += 1
+    if gout > 0:
+        writer.write_raw(bam_blob_addr, gout)
+
+
+def _gather_perm_to_mojo_writer(
+    mut writer: MojoBamWriter,
     n: Int,
     bam_arena: PythonObject,
     perm_addr: Int,
@@ -1032,6 +1124,9 @@ def map_fastq_fm_gpu(
     fq2: String = "",
     bs_r1: String = "",
     bs_r2: String = "",
+    bam_writer: String = "mojo",
+    bam_threads: Int = 0,
+    bam_level: Int = -1,
 ) raises -> Int:
     """FM-index GPU map: BWA-MEM-shaped exact seed + extend on .pac."""
     var prefix = fm_prefix_from_ref(ref_fa)
@@ -1049,12 +1144,10 @@ def map_fastq_fm_gpu(
         " backend=",
         backend,
     )
-    if not (
-        backend.startswith("devicecontext-cuda")
-        or backend.startswith("devicecontext-hip")
-    ):
+    if not is_gpu_backend_label(backend):
         raise Error(
-            "MojoLinear GPU-fm needs DeviceContext cuda/hip, got " + backend
+            "MojoLinear GPU-fm needs a DeviceContext accelerator backend, got "
+            + backend
         )
 
     comptime if not has_accelerator():
@@ -2212,6 +2305,7 @@ def map_fastq_fm_gpu(
 
         var fh = Python.none()
         var bam_w = Python.none()
+        var mojo_bam_w = MojoBamWriter()
         var bam_arena = Python.none()
         var bam_runs = Python.none()
         var rid_to_tid = List[Int]()
@@ -2221,6 +2315,7 @@ def map_fastq_fm_gpu(
         var sort_tile = Int(0)
         var meta_cap = 1
         var use_runs = False
+        var use_mojo_bgzf = False
         if emit_bam:
             sort_tile = _env_int("METHYLGRAPHER_FM_SORT_TILE", 0)
             meta_cap = _env_int("METHYLGRAPHER_FM_SORT_CAP", 67108864)
@@ -2252,7 +2347,14 @@ def map_fastq_fm_gpu(
         if md_raw == "0" or md_raw == "false" or md_raw == "no" or md_raw == "off":
             do_markdup = False
         if emit_bam:
-            bam_w = _open_bam_writer(index, out_sam)
+            use_mojo_bgzf = (
+                (not use_runs)
+                and (bam_writer.lower() != "python")
+            )
+            if use_mojo_bgzf:
+                mojo_bam_w = _open_mojo_bam_writer(index, out_sam, bam_threads, bam_level)
+            else:
+                bam_w = _open_bam_writer(index, out_sam)
             bam_arena = _open_bam_arena()
             if use_runs:
                 bam_runs = _open_bam_run_store()
@@ -2270,6 +2372,8 @@ def map_fastq_fm_gpu(
                 use_runs,
                 " markdup=",
                 do_markdup,
+                " bgzf=",
+                String("mojo") if use_mojo_bgzf else String("python"),
             )
         else:
             fh = open_text_write(out_sam)
@@ -3370,20 +3474,37 @@ def map_fastq_fm_gpu(
                 t_sort = time_mod.perf_counter() - t_s0
                 t_g0s = time_mod.perf_counter()
                 if n_reads > 0:
-                    _gather_perm_to_writer(
-                        bam_w,
-                        n_reads,
-                        bam_arena,
-                        Int(h_perm.unsafe_ptr()),
-                        Int(h_rec.unsafe_ptr()),
-                        Int(h_len.unsafe_ptr()),
-                        Int(h_dup.unsafe_ptr()),
-                        Int(bam_blob.unsafe_ptr()),
-                        bam_cap,
-                        True,
-                    )
+                    if use_mojo_bgzf:
+                        _gather_perm_to_mojo_writer(
+                            mojo_bam_w,
+                            n_reads,
+                            bam_arena,
+                            Int(h_perm.unsafe_ptr()),
+                            Int(h_rec.unsafe_ptr()),
+                            Int(h_len.unsafe_ptr()),
+                            Int(h_dup.unsafe_ptr()),
+                            Int(bam_blob.unsafe_ptr()),
+                            bam_cap,
+                            True,
+                        )
+                    else:
+                        _gather_perm_to_writer(
+                            bam_w,
+                            n_reads,
+                            bam_arena,
+                            Int(h_perm.unsafe_ptr()),
+                            Int(h_rec.unsafe_ptr()),
+                            Int(h_len.unsafe_ptr()),
+                            Int(h_dup.unsafe_ptr()),
+                            Int(bam_blob.unsafe_ptr()),
+                            bam_cap,
+                            True,
+                        )
                 n_total = n_reads
-                bam_w.close()
+                if use_mojo_bgzf:
+                    mojo_bam_w.close()
+                else:
+                    bam_w.close()
             t_emit = t_emit + (time_mod.perf_counter() - t_g0s)
             var n_run_out = 0
             if use_runs:

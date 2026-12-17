@@ -182,5 +182,50 @@ def main() raises:
             j += 1
         k += 1
 
+    # SIMD boundary-length tests (0, 1, 31, 32, 33, 63, 64, 65, 150) + lowercase + CRLF.
+    var rcrlf = d + "/simd_bounds.fq"
+    var fsimd = builtins.open(rcrlf, "wb")
+    var blens: List[Int] = [0, 1, 31, 32, 33, 63, 64, 65, 150]
+    var pattern = String("cCgGaAtTnN")
+    var pb = pattern.as_bytes()
+    for li in range(len(blens)):
+        var L = blens[li]
+        var sbuf = List[UInt8]()
+        var qbuf = List[UInt8]()
+        for bi in range(L):
+            sbuf.append(pb[bi % len(pb)])
+            qbuf.append(UInt8(73))
+        var line = (
+            "@simd_"
+            + String(L)
+            + "\r\n"
+            + String(unsafe_from_utf8=Span(sbuf))
+            + "\r\n+\r\n"
+            + String(unsafe_from_utf8=Span(qbuf))
+            + "\r\n"
+        )
+        fsimd.write(builtins.bytes(line, "ascii"))
+    fsimd.close()
+
+    var ss = fq_open(rcrlf, rcrlf, String("C2T"), String("G2A"))
+    var asimd = FastqArena()
+    fq_reserve(asimd, 16, True)
+    fq_read_batch(ss, asimd, 16)
+    fq_close(ss)
+    if asimd.n1 != len(blens):
+        raise Error("simd bounds count mismatch")
+    for li in range(len(blens)):
+        var L = blens[li]
+        if asimd.seq1_len[li] != L or asimd.seq2_len[li] != L:
+            raise Error("simd bounds length mismatch at L=" + String(L))
+        for bi in range(L):
+            var orig = asimd.data[asimd.orig1_off[li] + bi]
+            var c2t = asimd.data[asimd.seq1_off[li] + bi]
+            var g2a = asimd.data[asimd.seq2_off[li] + bi]
+            var exp_c2t = UInt8(84) if (orig == 67 or orig == 99) else orig
+            var exp_g2a = UInt8(65) if (orig == 71 or orig == 103) else orig
+            if c2t != exp_c2t or g2a != exp_g2a:
+                raise Error("simd C2T/G2A mismatch at L=" + String(L) + " bi=" + String(bi))
+
     print("OK linear_fastq n1=", a.n1, " max_len=", a.max_len)
     exit(0)
