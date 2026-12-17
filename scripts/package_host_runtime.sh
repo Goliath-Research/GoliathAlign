@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build a jammy (Ubuntu 22.04) host runtime tarball for GoliathOmics workers.
+# Build a resolute (Ubuntu 26.04) host runtime tarball for GoliathOmics workers.
 #
 #   scripts/package_host_runtime.sh [--arch amd64|arm64] [--output FILE] [--version VER]
 #
-# Output: goliath-align-host-linux-<arch>-jammy.tar.gz containing goliath-align/
+# Output: goliath-align-host-linux-<arch>-resolute.tar.gz containing goliath-align/
 # with bin/methylGrapher, engine/, src/, scripts/, mojo-env/.
-# Built inside ubuntu:22.04 (--platform linux/<arch>) so glibc matches Clara/goliath-worker.
+# Built inside ubuntu:26.04 (--platform linux/<arch>) for Ubuntu 26.04+ workers.
 # Needs docker or podman.
 
 set -euo pipefail
@@ -38,7 +38,7 @@ if [[ -z "$VERSION" ]]; then
     VERSION="0.0.0"
   fi
 fi
-OUTPUT="${OUTPUT:-$REPO_ROOT/goliath-align-host-linux-${ARCH}-jammy.tar.gz}"
+OUTPUT="${OUTPUT:-$REPO_ROOT/goliath-align-host-linux-${ARCH}-resolute.tar.gz}"
 
 RT=""
 for c in docker podman; do command -v "$c" >/dev/null 2>&1 && { RT=$c; break; }; done
@@ -48,8 +48,8 @@ STAGE="$(mktemp -d)"
 trap 'sudo rm -rf "$STAGE" 2>/dev/null || rm -rf "$STAGE" 2>/dev/null || true' EXIT
 mkdir -p "$STAGE/out"
 
-log "pulling ubuntu:22.04 (${PLATFORM}); building host runtime (pixi + Mojo) — this takes a while"
-"$RT" pull --platform "$PLATFORM" ubuntu:22.04 >/dev/null
+log "pulling ubuntu:26.04 (${PLATFORM}); building host runtime (pixi + Mojo) — this takes a while"
+"$RT" pull --platform "$PLATFORM" ubuntu:26.04 >/dev/null
 
 # Inner script written to a file so quoting stays sane.
 cat >"$STAGE/inner.sh" <<'INNER'
@@ -178,7 +178,7 @@ for _ptx in /usr/bin/ptxas /usr/lib/cuda/bin/ptxas /usr/local/cuda/bin/ptxas; do
   if [[ -x "$_ptx" ]]; then cp -a "$_ptx" "$DEST/cuda/bin/ptxas"; break; fi
 done
 printf '%s\n' "${GOLIATH_ALIGN_VERSION:-0.0.0}" >"$DEST/VERSION.txt"
-printf 'os=ubuntu-22.04\narch=%s\n' "${GOLIATH_ALIGN_ARCH:-amd64}" >"$DEST/HOST_RUNTIME.txt"
+printf 'os=ubuntu-26.04\narch=%s\n' "${GOLIATH_ALIGN_ARCH:-amd64}" >"$DEST/HOST_RUNTIME.txt"
 INNER
 
 "$RT" run --rm --platform "$PLATFORM" \
@@ -187,7 +187,7 @@ INNER
   -v "$REPO_ROOT:/src:ro" \
   -v "$STAGE/out:/out" \
   -v "$STAGE/inner.sh:/inner.sh:ro" \
-  ubuntu:22.04 bash /inner.sh
+  ubuntu:26.04 bash /inner.sh
 
 [[ -x "$STAGE/out/goliath-align/bin/methylGrapher" ]] || die "launcher missing"
 [[ -x "$STAGE/out/goliath-align/mojo-env/bin/mojo" ]] || die "mojo missing"
