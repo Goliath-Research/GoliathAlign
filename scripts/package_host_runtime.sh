@@ -78,6 +78,7 @@ cp -a /out/flat/engine "$DEST/"
 cp -a /out/flat/src "$DEST/"
 [[ -d /out/flat/scripts ]] && cp -a /out/flat/scripts/. "$DEST/scripts/" || true
 cp -a "$PIXI_ENV/bin/mojo" "$DEST/mojo-env/bin/"
+[[ -x "$PIXI_ENV/bin/lld" ]] && cp -a "$PIXI_ENV/bin/lld" "$DEST/mojo-env/bin/"
 [[ -x "$PIXI_ENV/bin/modular-crashpad-handler" ]] \
   && cp -a "$PIXI_ENV/bin/modular-crashpad-handler" "$DEST/mojo-env/bin/"
 PY_VER=""
@@ -89,9 +90,16 @@ if [[ -x "$PIXI_ENV/bin/python3" ]]; then
   done
 fi
 cp -a "$PIXI_ENV/lib/mojo/." "$DEST/mojo-env/lib/mojo/"
+if [[ -d "$PIXI_ENV/lib/mojo-compiler-plugins" ]]; then
+  mkdir -p "$DEST/mojo-env/lib/mojo-compiler-plugins"
+  cp -a "$PIXI_ENV/lib/mojo-compiler-plugins/." "$DEST/mojo-env/lib/mojo-compiler-plugins/"
+fi
 for lib in \
   libMSupportGlobals.so libAsyncRTRuntimeGlobals.so libAsyncRTMojoBindings.so \
-  libNVPTX.so libKGENCompilerRTShared.so libMGPRT.so \
+  libNVPTX.so libKGENCompilerRTShared.so libKGENPassCLOptions.so libMGPRT.so \
+  libLLVM.so libLLVMSupport.so libMLIR.so libMDriver.so libMDriverCompilation.so \
+  libTargetTraitsShared.so libclangBasic.so \
+  libmax.so libmax_profiler_shim.so libmax_sys_internal_shim.so \
   libstdc++.so.6 libgcc_s.so.1 \
   libpython3.so ${PY_VER:+"libpython${PY_VER}.so" "libpython${PY_VER}.so.1.0"}
 do

@@ -44,6 +44,8 @@ def test_compare_uses_align_path_layout(tmp_path: Path, monkeypatch: pytest.Monk
     mojo_bam = mojo_dir / f"{sample_id}.bam"
     clara_bam.write_bytes(b"fake")
     mojo_bam.write_bytes(b"fake")
+    (clara_dir / f"{sample_id}.bam.bai").write_bytes(b"fake")
+    (mojo_dir / f"{sample_id}.bam.bai").write_bytes(b"fake")
 
     def fake_flagstat(bam: Path):
         if "parabricks" in str(bam):
@@ -97,6 +99,8 @@ def test_canonicalize_bwameth_idxstats_and_spearman(
     mojo_dir.mkdir()
     (clara_dir / f"{sample_id}.bam").write_bytes(b"fake")
     (mojo_dir / f"{sample_id}.bam").write_bytes(b"fake")
+    (clara_dir / f"{sample_id}.bam.bai").write_bytes(b"fake")
+    (mojo_dir / f"{sample_id}.bam.bai").write_bytes(b"fake")
 
     monkeypatch.setattr(
         mod,

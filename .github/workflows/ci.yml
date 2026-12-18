@@ -40,12 +40,16 @@ jobs:
             methylgrapher/src/main.mojo help
           ./bin/methylGrapher help
 
-      - name: Mojo typed error unit tests
+      - name: Mojo 1.4 unit and plugin tests
         run: |
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
           pixi run mojo run -I gpu-common/src gpu-common/tests/test_align_errors.mojo
+          pixi run mojo run -I gpu-common/src gpu-common/tests/test_gpu_plugins.mojo
           pixi run mojo run -I fq2bam-meth/src fq2bam-meth/tests/test_linear_fastq.mojo
+          pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_bgzf.mojo
+          (cd methylgrapher && pixi run mojo run -I ../gpu-common/src -I ../fq2bam-meth/src -I ../giraffe/src -I src tests/test_mcall_core.mojo)
+          pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/centroid_kernels.mojo
 
       - name: Mojo long-read engine compile + smoke (CPU, CUDA and ROCm/HIP targets)
         run: |
@@ -69,11 +73,14 @@ jobs:
           export PATH="$HOME/.pixi/bin:$PATH"
           pixi run typecheck
 
+      - name: Install host CLIs
+        run: sudo apt-get update && sudo apt-get install -y samtools
+
       - name: Pytest subset
         run: |
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
-          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python:$PWD/longread/python${PYTHONPATH:+:$PYTHONPATH}"
+          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python:$PWD/longread/python:$PWD/numeric/python${PYTHONPATH:+:$PYTHONPATH}"
           pixi run python -m pytest \
             gpu-common/tests \
             fq2bam-meth/tests/test_fq2bam_meth.py \
@@ -83,6 +90,7 @@ jobs:
             methylgrapher/tests/test_align_backends_ready.py \
             giraffe/tests/test_giraffe_gaf_parity.py \
             longread/tests \
+            numeric/tests \
             -q --tb=line
 
       - name: Stage flat image tree
