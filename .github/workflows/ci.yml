@@ -50,6 +50,8 @@ jobs:
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_bgzf.mojo
           (cd methylgrapher && pixi run mojo run -I ../gpu-common/src -I ../fq2bam-meth/src -I ../giraffe/src -I src tests/test_mcall_core.mojo)
           pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/centroid_kernels.mojo
+          pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/math_kernels.mojo
+          pixi run mojo run -I gpu-common/src -I numeric/src numeric/tests/test_numeric_mojo.mojo
 
       - name: Mojo long-read engine compile + smoke (CPU, CUDA and ROCm/HIP targets)
         run: |

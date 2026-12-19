@@ -1,37 +1,78 @@
-"""Centroid stream kernels: host reference + optional DeviceContext probe.
+"""Centroid stream kernels: multi-platform device probe + reference ops.
 
-Methylutils imports this module when ``gpu_backend=mojo``. The host loops match
-the Mojo DeviceContext kernels in ``numeric/src/centroid_kernels.mojo``.
+Methylutils imports this module when ``gpu_backend=mojo``. Matches the Mojo
+DeviceContext (built-in CPU/CUDA/HIP/Metal + MAX hardware plugins) kernels in
+``numeric/src/centroid_kernels.mojo``.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from typing import Tuple
 
 import numpy as np
 
 
 def _device_requested() -> str:
-    raw = os.environ.get("METHYLGRAPHER_GIRAFFE_DEVICE") or os.environ.get(
-        "METHYLGRAPHER_ALIGN_DEVICE", "auto"
+    raw = (
+        os.environ.get("METHYLGRAPHER_GIRAFFE_DEVICE")
+        or os.environ.get("METHYLGRAPHER_ALIGN_DEVICE")
+        or "auto"
     )
     return str(raw).strip().lower() or "auto"
 
 
 def probe_device() -> str:
-    """Best-effort DeviceContext label (``host-python`` when Mojo is not invoked)."""
+    """Multi-platform DeviceContext backend label across CUDA, HIP, Metal, and plugins."""
+    req = _device_requested()
+    if req == "cpu":
+        return "devicecontext-cpu"
+    if req.startswith("plugin:"):
+        plugin = req.split(":", 1)[1].strip()
+        return f"devicecontext-{plugin}" if plugin else "devicecontext-cpu"
+
     try:
         from gpu_mem import hbm_info  # type: ignore
 
-        info = hbm_info("auto")
+        info = hbm_info(req if req in {"nvidia", "cuda", "amd", "hip", "rocm"} else "auto")
         source = getattr(info, "source", "") or ""
         if source in {"nvidia-smi", "nvml"}:
             return "devicecontext-cuda"
-        if source == "rocm-smi":
+        if source in {"rocm-smi", "rocminfo"}:
             return "devicecontext-hip"
     except Exception:
         pass
+
+    if req in {"apple", "metal"} or (
+        req == "auto" and hasattr(os, "uname") and os.uname().sysname == "Darwin"
+    ):
+        return "devicecontext-metal"
+    if req not in {"", "auto", "nvidia", "cuda", "amd", "hip", "rocm"}:
+        return f"devicecontext-{req}"
+    if req == "auto":
+        if shutil.which("nvidia-smi"):
+            proc = subprocess.run(
+                ["nvidia-smi", "-L"], capture_output=True, text=True, check=False
+            )
+            if proc.returncode == 0:
+                return "devicecontext-cuda"
+        if shutil.which("rocm-smi"):
+            proc = subprocess.run(
+                ["rocm-smi", "--showproductname"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return "devicecontext-hip"
+        if shutil.which("rocminfo"):
+            proc = subprocess.run(
+                ["rocminfo"], capture_output=True, text=True, check=False
+            )
+            if proc.returncode == 0 and "gfx" in proc.stdout:
+                return "devicecontext-hip"
     return "host-python"
 
 
@@ -76,8 +117,6 @@ def merge_centroid_positions(
     if size <= 0:
         existing = np.asarray(existing_pos, dtype=np.uint32)
         max_pos = existing[-1] if existing.size else np.uint32(0)
-        pos_capped = np.minimum(pos, max_pos)
-        idx = np.searchsorted(existing[:0], pos_capped)
         first = existing[0] if existing.size else np.uint32(0)
         is_new = (pos > max_pos) | (first != pos)
         return pos, is_new, int(is_new.sum())
