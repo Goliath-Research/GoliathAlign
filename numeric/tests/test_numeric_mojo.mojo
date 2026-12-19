@@ -14,6 +14,18 @@ from centroid_kernels import (
     scatter_add_f32_native,
     scatter_add_u32_native,
 )
+from downstream_kernels import (
+    METRIC_HELLINGER,
+    METRIC_JEFFREYS,
+    METRIC_JENSEN_SHANNON,
+    METRIC_WASSERSTEIN,
+    adjacent_pearson_r2_p_native,
+    bh_qvalues_native,
+    pairwise_distance_matrix_native,
+    signed_stouffer_native,
+    site_matrix_scatter_native,
+    weighted_moments_batch_native,
+)
 from math_kernels import (
     betaln_scalar,
     cdf_linear_interp_batch,
@@ -116,9 +128,87 @@ def test_interpolation_and_ising() raises:
     _assert_close(theta[0], 0.5493061443340549, 1e-5)
 
 
+def test_downstream_kernels() raises:
+    # Pairwise distance matrix: 2 samples sharing pos 100 and 300
+    var offsets = List[Int64]()
+    offsets.append(0); offsets.append(3); offsets.append(6)
+    var pos = List[Int64]()
+    pos.append(100); pos.append(200); pos.append(300)
+    pos.append(100); pos.append(300); pos.append(400)
+    var mc = List[Float64]()
+    mc.append(10.0); mc.append(5.0); mc.append(2.0)
+    mc.append(10.0); mc.append(2.0); mc.append(7.0)
+    var uc = List[Float64]()
+    uc.append(5.0); uc.append(5.0); uc.append(8.0)
+    uc.append(5.0); uc.append(8.0); uc.append(3.0)
+
+    # Identical values at common sites -> distance == 0
+    var d_j = pairwise_distance_matrix_native(offsets, pos, mc, uc, METRIC_JEFFREYS)
+    var d_h = pairwise_distance_matrix_native(offsets, pos, mc, uc, METRIC_HELLINGER)
+    var d_w = pairwise_distance_matrix_native(offsets, pos, mc, uc, METRIC_WASSERSTEIN)
+    var d_js = pairwise_distance_matrix_native(offsets, pos, mc, uc, METRIC_JENSEN_SHANNON)
+    _assert_close(d_j[1], 0.0, 1e-12)
+    _assert_close(d_h[1], 0.0, 1e-7)
+    _assert_close(d_w[1], 0.0, 1e-12)
+    _assert_close(d_js[1], 0.0, 1e-7)
+
+    # Change sample 2's value at pos 300 -> strictly positive symmetric distance
+    mc[4] = 9.0
+    uc[4] = 1.0
+    var d_js2 = pairwise_distance_matrix_native(offsets, pos, mc, uc, METRIC_JENSEN_SHANNON)
+    assert_true(d_js2[1] > 0.1)
+    _assert_close(d_js2[1], d_js2[2], 1e-12)
+
+    # Site matrix scatter + adjacent Pearson r^2 and two-sided p
+    var up = List[Int64](); up.append(10); up.append(20)
+    var nan_val: Float64 = 0.0 / 0.0
+    var mat = List[Float64](length=8, fill=nan_val)
+    var ridx = List[Int32]()
+    var pvals = List[Int64]()
+    var mvals = List[Float64]()
+    for r in range(4):
+        ridx.append(Int32(r)); pvals.append(10); mvals.append(Float64(r))
+        ridx.append(Int32(r)); pvals.append(20); mvals.append(Float64(r) * 2.0 + 1.0)
+    site_matrix_scatter_native(up, 4, ridx, pvals, mvals, mat)
+    var out_r2 = List[Float64](length=1, fill=0.0)
+    var out_p = List[Float64](length=1, fill=1.0)
+    var out_n = List[Int32](length=1, fill=Int32(0))
+    adjacent_pearson_r2_p_native(mat, 4, 2, out_r2, out_p, out_n)
+    assert_equal(Int(out_n[0]), 4)
+    _assert_close(out_r2[0], 1.0, 1e-12)
+    _assert_close(out_p[0], 0.0, 1e-12)
+
+    # Weighted moments (symmetric [1, 2, 3, 4] with equal weights -> mean=2.5, skew=0)
+    var wvals = List[Float64](); wvals.append(1.0); wvals.append(2.0); wvals.append(3.0); wvals.append(4.0)
+    var ww = List[Float64](); ww.append(1.0); ww.append(1.0); ww.append(1.0); ww.append(1.0)
+    var woff = List[Int64](); woff.append(0); woff.append(4)
+    var wm = List[Float64](length=1, fill=0.0)
+    var ws = List[Float64](length=1, fill=0.0)
+    var wsk = List[Float64](length=1, fill=0.0)
+    var wku = List[Float64](length=1, fill=0.0)
+    weighted_moments_batch_native(wvals, ww, woff, wm, ws, wsk, wku)
+    _assert_close(wm[0], 2.5, 1e-12)
+    _assert_close(ws[0], 1.118033988749895, 1e-10)
+    _assert_close(wsk[0], 0.0, 1e-12)
+    _assert_close(wku[0], -1.36, 1e-10)
+
+    # BH FDR q-values and signed Stouffer
+    var pv = List[Float64](); pv.append(0.01); pv.append(0.04); pv.append(0.03); pv.append(0.20)
+    var qv = bh_qvalues_native(pv)
+    _assert_close(qv[0], 0.04, 1e-12)
+    _assert_close(qv[2], 0.05333333333333334, 1e-10)
+    _assert_close(qv[1], 0.05333333333333334, 1e-10)
+    _assert_close(qv[3], 0.20, 1e-12)
+
+    var zs = List[Float64](); zs.append(2.0); zs.append(2.0)
+    var zw = List[Float64](); zw.append(1.0); zw.append(1.0)
+    _assert_close(signed_stouffer_native(zs, zw), 2.82842712474619, 1e-10)
+
+
 def main() raises:
     test_centroid_kernels_native()
     test_special_functions_and_jeffreys()
     test_interpolation_and_ising()
+    test_downstream_kernels()
     print("test_numeric_mojo: OK")
     exit(0)
