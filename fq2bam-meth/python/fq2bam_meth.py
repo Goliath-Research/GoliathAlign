@@ -982,7 +982,9 @@ def run_mojo_fq2bam_meth(
 
     out_bam.parent.mkdir(parents=True, exist_ok=True)
     fm_gpu_sorted = (
-        used_mapper == "mojo" and resolve_linear_engine() == "fm"
+        used_mapper == "mojo"
+        and resolve_linear_engine() == "fm"
+        and str(device).lower() not in {"cpu", "host"}
     )
     if fm_gpu_sorted:
         # Mojo wrote coordinate-sorted, dup-marked BGZF BAM.
