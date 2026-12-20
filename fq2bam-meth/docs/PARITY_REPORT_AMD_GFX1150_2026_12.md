@@ -44,6 +44,8 @@ Against the **full 24-chromosome primary GRCh38** reference (`chr1–22 + chrX +
 
 **Index built:** `primary24.fa.bwameth.c2t` (`5.9G`), `.bwt` (`5.8G`), `.sa` (`2.9G`), `.pac` (`1.5G`) — total GPU upload **`10,808,945,046` bytes (`10.067 GiB`)**, budget **`11.577 GiB`**.
 
+> **Production context (`SamplePrepFlow`):** In the real workflow, `bwa index` is never rebuilt per sample. `SamplePrepFlow` downloads prebuilt FASTA reference indexes from long-term storage (`myQNAPCloud`) and caches them locally on each worker to minimize download time. The `79.87 s` GPU FM-index upload below is likewise paid once per resident worker/sample and amortized across all batches.
+
 **Input:** First `100,000` PE pairs (`200,000` reads), unfiltered, from `parabricks_sample/Data/sample_{1,2}.fq.gz`.
 
 | Metric | BWA-MEM (24 CPU threads) | GoliathAlign Mojo `1.4` (`gfx1150`) | Delta / Gate |
