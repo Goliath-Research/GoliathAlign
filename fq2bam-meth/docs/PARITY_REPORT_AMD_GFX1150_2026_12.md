@@ -1,7 +1,7 @@
 # GoliathAlign Linear Parity & Performance Report (AMD Radeon 890M, Mojo 1.4)
 
 **Date:** 2026-12-19  
-**Repository:** `GoliathAlign` (commits through `effb173`)  
+**Repository:** `GoliathAlign` (commits through `03ddaf3`)  
 **Reference:** `primary24` — full primary GRCh38 (`chr1–22`, `chrX`, `chrY`; 48 `fchr*`/`rchr*` C2T/G2A contigs; `10.07 GiB` FM-index) and `chr21_22` subsets  
 **Input dataset:** NVIDIA Clara Parabricks official tutorial sample (`parabricks_sample`)
 
@@ -164,7 +164,11 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 2. **Whole-genome 24-chromosome parity:** On `200,000` unfiltered reads against full primary GRCh38, GoliathAlign clears all parity gates (`99.14%` vs `99.67%`, `|Δ| = 0.00533`, primary `|Δ| = 0.00294`, `idxstats_spearman = 1.000`).
 3. **Strong mapping throughput:** Steady-state mapping (`20.48 s`) beats 24-thread BWA-MEM (`31.21 s`) by **1.52×** on an integrated APU, with `2 ms` GPU kernel launches.
 
-### What Still Needs Testing / Next Engineering Priorities
-1. **Optimize `gather_bgzf_s` (`2,846.00 s` / `47m26s` of the `6,066 s` full run):** Almost half of total wall time on `53.3M` reads was random-access gather + BGZF emission across the `14.37 GB` `arena.bin`. Improving locality/pipelining here is the single largest speedup opportunity on both AMD and NVIDIA GPUs.
-2. **Head-to-head wall-clock benchmark against `pbrun fq2bam_meth`** on the same NVIDIA GPU (e.g., GH200 / H100 / L40S), plus full `53.3M`-read BWA-MEM parity and GATK 4 / Picard `ValidateSamFile` checks (`compare_gatk_picard_metrics.py`).
-3. **Replace remaining env-var plumbing with CLI / JSON config fields:** Runtime parameters such as target accelerator, thread counts, `k`, linear engine, sort tile/cap, and `write_meth_tags` should flow directly via CLI flags / job JSON config instead of `METHYLGRAPHER_*` environment variables, leaving hardware/ISA detection automatic for NVIDIA, AMD, Apple, and Intel/x86_64 CPUs.
+### Status of Engineering Priorities
+1. **`gather_bgzf_s` optimization — *implemented (`effb173`), full-scale timing pending*:** Converted `_gather_perm_to_writer()` and `_gather_perm_to_mojo_writer()` to 64K-record windowed `parallelize(...)` (verified `0.006 s` on `chr21_22_true`). Full `53.3M`-read re-measurement is pending after the intermittent WSL2 `/dev/dxg` `HandleInsufficientScratch` fault at `47.5M` reads (best run on native Linux ROCm or retried after WSL2 reset).
+2. **Validation & Clara Parabricks comparison — *GATK4 done, NVIDIA head-to-head pending*:**
+   - *Done:* Full `53.3M`-read `GoliathAlign` → `QC` → 24-chr `GoliathExtractor` (`17.93 s`), GATK 4.7.0.0 `ValidateSamFile` (`EXHAUSTIVE`/`STRICT`), and `BAM_FMREVERSE` fix (`231e424`: `26,427,628` → **`0`** errors).
+   - *Pending:* Head-to-head wall-clock benchmark against `pbrun fq2bam_meth` on an NVIDIA GPU (GH200 / H100 / L40S) and full `53.3M`-read BWA-MEM parity arm (`compare_gatk_picard_metrics.py`).
+3. **CLI / JSON config & automatic hardware detection — *core CLI + auto-detect done*:**
+   - *Done:* `-config` JSON and first-class CLI flags (`-engine`, `-arena_dir`, `-sort_tile`, `-sort_cap`, `--write-meth-tags`, `--no-markdup`) in `fq2bam_meth.py` (`effb173`, verified with zero `METHYLGRAPHER_*` env vars); automatic `rocminfo` `gfx*` detection (`088151b`/`d84b670`); platform-neutral `intel`/`x86_64`/`auto` + Mojo CPU priority (`73f336c`/`6446395`); `dragonfly` MAX plugin candidate (`03ddaf3`).
+   - *Pending:* Removing internal Python→Mojo env-var bridging inside `run_mojo_linear_map()` once `linear_mapper.mojo` and `GoliathOmics` callers pass the same fields directly as CLI/JSON parameters.
