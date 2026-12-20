@@ -38,6 +38,7 @@ def select_device(requested: String) raises -> String:
             String(DEVICE_AMD),
             String(DEVICE_APPLE),
             String("qualcomm"),
+            String("dragonfly"),
             String("opencl"),
             String("trainium"),
             String("tpu"),
