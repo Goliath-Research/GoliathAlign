@@ -80,7 +80,7 @@ def kernel_target_label(
             if ":" in arch:
                 return arch
             return String("amdgpu:" + arch)
-        return String(KERNEL_TARGET_AMDGPU_GFX942)
+        return String(KERNEL_TARGET_AMDGPU)
     if d == "apple" or d == "metal":
         if ov != "":
             return ov

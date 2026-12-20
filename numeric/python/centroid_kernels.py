@@ -73,6 +73,8 @@ def probe_device() -> str:
             )
             if proc.returncode == 0 and "gfx" in proc.stdout:
                 return "devicecontext-hip"
+    if shutil.which("mojo") or os.environ.get("CONDA_PREFIX", ""):
+        return "devicecontext-cpu"
     return "host-python"
 
 
