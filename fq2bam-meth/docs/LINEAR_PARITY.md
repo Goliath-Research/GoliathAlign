@@ -132,3 +132,7 @@ wall-clock. Default Align is **`fm`**. Speed work lives in
 `src/linear_gpu_speed.mojo` and is documented in
 [`LINEAR_ENGINES.md`](LINEAR_ENGINES.md).
 
+## Latest recorded run
+
+- **2026-12-19 (AMD Radeon 890M `gfx1150`, Mojo `1.4`, full 24-chr GRCh38 `primary24_200k`):** [`PARITY_REPORT_AMD_GFX1150_2026_12.md`](PARITY_REPORT_AMD_GFX1150_2026_12.md) — **PASS** (`99.14%` vs `99.67%`, `|Δ| = 0.00533`, `idxstats_spearman = 1.000`, `map_wall_s = 20.48 s` vs `31.21 s` 24-thread BWA-MEM).
+
