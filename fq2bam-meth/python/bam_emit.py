@@ -206,12 +206,26 @@ class BamArena:
             self._spill = Path(raw)
             self._spill.mkdir(parents=True, exist_ok=True)
         self._chunks: list[bytearray] = []
-        self._maps: list[mmap.mmap | None] = []
-        self._headers: list[Any] = []
+        self._arena_path: Path | None = (
+            self._spill / "arena.bin" if self._spill is not None else None
+        )
+        self._arena_fh = None
+        self._arena_mm: mmap.mmap | None = None
+        self._arena_base: int = 0
+        self._arena_buf = None
+        self._offsets: list[int] = []
         self._lens: list[int] = []
         self._n = 0
         self._sorted = bytearray()
         self._sorted_hdr = None
+
+    def _ensure_arena_map(self) -> None:
+        if self._arena_mm is not None or self._arena_fh is None or self._n <= 0:
+            return
+        self._arena_fh.flush()
+        self._arena_mm = mmap.mmap(self._arena_fh.fileno(), self._n)
+        self._arena_buf = (ctypes.c_char * self._n).from_buffer(self._arena_mm)
+        self._arena_base = ctypes.addressof(self._arena_buf)
 
     def append_raw(self, addr: int, n: int) -> int:
         """Copy ``n`` bytes at ``addr``; return the new chunk index."""
@@ -226,25 +240,21 @@ class BamArena:
             self._n += n
             return len(self._chunks) - 1
         idx = len(self._lens)
-        path = self._spill / f"chunk_{idx:06d}.bin"
+        if self._arena_mm is not None:
+            # Should not normally happen before clear(); drop stale map before appending.
+            self._arena_buf = None
+            self._arena_base = 0
+            self._arena_mm.close()
+            self._arena_mm = None
+        offset = self._n
+        self._offsets.append(offset)
+        self._lens.append(max(n, 0))
         if n <= 0:
-            path.write_bytes(b"")
-            self._maps.append(None)
-            self._headers.append(None)
-            self._lens.append(0)
             return idx
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
-        try:
-            os.ftruncate(fd, n)
-            mm = mmap.mmap(fd, n)
-        finally:
-            os.close(fd)
-        hdr = (ctypes.c_char * n).from_buffer(mm)
-        ctypes.memmove(ctypes.addressof(hdr), int(addr), n)
-        mm.flush()
-        self._maps.append(mm)
-        self._headers.append(hdr)
-        self._lens.append(n)
+        if self._arena_fh is None:
+            assert self._arena_path is not None
+            self._arena_fh = open(self._arena_path, "wb+", buffering=8 * 1024 * 1024)
+        self._arena_fh.write(ctypes.string_at(int(addr), n))
         self._n += n
         return idx
 
@@ -272,7 +282,8 @@ class BamArena:
         if self._spill is not None:
             if self._lens[i] <= 0:
                 return 0
-            return ctypes.addressof(self._headers[i])
+            self._ensure_arena_map()
+            return self._arena_base + self._offsets[i]
         c = self._chunks[i]
         if not c:
             return 0
@@ -288,17 +299,20 @@ class BamArena:
     def clear(self) -> None:
         """Drop chunks so the next tile can reuse this arena."""
         if self._spill is not None:
-            self._headers.clear()
-            for mm in self._maps:
-                if mm is not None:
-                    mm.close()
-            self._maps.clear()
-            for i in range(len(self._lens)):
-                p = self._spill / f"chunk_{i:06d}.bin"
+            self._arena_buf = None
+            self._arena_base = 0
+            if self._arena_mm is not None:
+                self._arena_mm.close()
+                self._arena_mm = None
+            if self._arena_fh is not None:
+                self._arena_fh.close()
+                self._arena_fh = None
+            if self._arena_path is not None:
                 try:
-                    p.unlink()
+                    self._arena_path.unlink()
                 except FileNotFoundError:
                     pass
+            self._offsets.clear()
         self._chunks.clear()
         self._lens.clear()
         self._n = 0
