@@ -85,7 +85,11 @@ def kernel_target_label(
         if ov != "":
             return ov
         return String(KERNEL_TARGET_APPLE_DEFAULT)
-    if d == "" or d == "cpu":
+    if d == "" or d == "cpu" or d == "host" or d == "intel" or d == "x86" or d == "x86_64":
+        return String("cpu")
+    if d == "auto":
+        if ov != "":
+            return ov
         return String("cpu")
     if ov != "":
         return ov
@@ -96,7 +100,7 @@ def _device_api(device: String) -> String:
     var d = String(device.strip()).lower()
     if d.startswith("plugin:"):
         d = _strip_prefix_bytes(d, 7)
-    if d == "" or d == "cpu":
+    if d == "" or d == "cpu" or d == "host" or d == "intel" or d == "x86" or d == "x86_64" or d == "auto":
         return String("cpu")
     if d == "nvidia" or d == "cuda":
         return String("cuda")

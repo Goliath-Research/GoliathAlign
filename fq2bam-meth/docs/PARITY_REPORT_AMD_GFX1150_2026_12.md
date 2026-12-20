@@ -1,7 +1,7 @@
 # GoliathAlign Linear Parity & Performance Report (AMD Radeon 890M, Mojo 1.4)
 
 **Date:** 2026-12-19  
-**Repository:** `GoliathAlign` (commits through `ce78ad4`)  
+**Repository:** `GoliathAlign` (commits through `73f336c`)  
 **Reference:** `primary24` — full primary GRCh38 (`chr1–22`, `chrX`, `chrY`; 48 `fchr*`/`rchr*` C2T/G2A contigs; `10.07 GiB` FM-index) and `chr21_22` subsets  
 **Input dataset:** NVIDIA Clara Parabricks official tutorial sample (`parabricks_sample`)
 
@@ -137,6 +137,7 @@ Built `goliath-extractor` inside `rocm/dev-ubuntu-26.04:latest` and extracted al
 3. **`ce78ad4` — Multi-batch Python 3.14 GIL `SIGSEGV`:** Above `32,768` reads, `parallelize(ov_work, 2, 2)` ran `fq_read_batch()` (calling CPython 3.14 objects) on a Mojo worker thread without holding the GIL. Moved `fq_read_batch()` onto the main thread.
 4. **`d84b670` — Startup banner architecture label:** Forwarded auto-detected `--target-accelerator` into `env["METHYLGRAPHER_AMDGPU_ARCH"]` so `linear_gpu_fm.mojo` prints `target= amdgpu:gfx1150`.
 5. **`032b8e8` — Per-batch FD/mmap exhaustion (`Errno 24`):** An initial full-sample run failed at batch `1,470` (`48.17M` reads) with `[Errno 24] Too many open files`. Refactored `BamArena` in `bam_emit.py` to write chunks sequentially into a single rolling `arena.bin` and lazily `mmap` it once on gather — the full `53.3M`-read run then completed cleanly with exit `0`.
+6. **`73f336c` — Platform-neutral fallbacks & Mojo CPU priority:** Dropped the hardcoded `amdgpu:gfx942` fallback in `gpu-common/src/gpu_kernels.mojo` (returning `"amdgpu"` only when explicitly targeting AMD with no arch detected, and `"cpu"` for `cpu`/`host`/`intel`/`x86_64`/`auto`). Updated `numeric/python/centroid_kernels.py` `probe_device()` to return `"devicecontext-cpu"` when Mojo is present instead of `"host-python"`.
 
 *(Note on WSL2 ROCm: `MODULAR_DEBUG=device-sync-mode` is required on `/dev/dxg` to prevent async queue faults during the `10.07 GiB` FM-index upload; `fq2bam_meth.py` enables it automatically whenever `MODULAR_DEBUG` is unset.)*
 
@@ -149,7 +150,7 @@ Built `goliath-extractor` inside `rocm/dev-ubuntu-26.04:latest` and extracted al
 2. **Whole-genome 24-chromosome parity:** On `200,000` unfiltered reads against full primary GRCh38, GoliathAlign clears all parity gates (`99.14%` vs `99.67%`, `|Δ| = 0.00533`, primary `|Δ| = 0.00294`, `idxstats_spearman = 1.000`).
 3. **Strong mapping throughput:** Steady-state mapping (`20.48 s`) beats 24-thread BWA-MEM (`31.21 s`) by **1.52×** on an integrated APU, with `2 ms` GPU kernel launches.
 
-### What Still Needs Testing Before Full Claim vs. Clara
-1. **Head-to-head wall-clock benchmark against `pbrun fq2bam_meth`** on the same NVIDIA GPU (e.g., GH200 / H100 / L40S).
-2. **Full `53M`-pair `parabricks_sample` run** to measure end-to-end throughput once the one-time `79.87 s` FM-index upload is amortized, plus GATK 4 / Picard `ValidateSamFile` and insert-size checks (`compare_gatk_picard_metrics.py`).
-3. **Optional cleanup:** Make the `linear_gpu_fm.mojo` startup log banner print the real compiled target architecture instead of the hardcoded `amdgpu:gfx942` string.
+### What Still Needs Testing / Next Engineering Priorities
+1. **Optimize `gather_bgzf_s` (`2,846.00 s` / `47m26s` of the `6,066 s` full run):** Almost half of total wall time on `53.3M` reads was random-access gather + BGZF emission across the `14.37 GB` `arena.bin`. Improving locality/pipelining here is the single largest speedup opportunity on both AMD and NVIDIA GPUs.
+2. **Head-to-head wall-clock benchmark against `pbrun fq2bam_meth`** on the same NVIDIA GPU (e.g., GH200 / H100 / L40S), plus full `53.3M`-read BWA-MEM parity and GATK 4 / Picard `ValidateSamFile` checks (`compare_gatk_picard_metrics.py`).
+3. **Replace remaining env-var plumbing with CLI / JSON config fields:** Runtime parameters such as target accelerator, thread counts, `k`, linear engine, sort tile/cap, and `write_meth_tags` should flow directly via CLI flags / job JSON config instead of `METHYLGRAPHER_*` environment variables, leaving hardware/ISA detection automatic for NVIDIA, AMD, Apple, and Intel/x86_64 CPUs.
