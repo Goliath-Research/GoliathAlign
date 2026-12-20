@@ -88,13 +88,57 @@ On the 2-chromosome reference (`chr21_22`), reads whose mates or homologous repe
 
 ---
 
+## Full `53.3M`-Read End-to-End Run (`parabricks_sample_full`, All 24 Chromosomes)
+
+After refactoring `BamArena` to a single rolling `arena.bin` + lazy `mmap` (`032b8e8`) and forwarding auto-detected `amdgpu:gfx1150` into the Mojo startup banner (`d84b670`), the **entire `parabricks_sample`** (`Data/sample_{1,2}.fq.gz`, `26,658,919` PE pairs / **`53,317,838` reads**) completed end-to-end (**`GoliathAlign` → `QC` → `GoliathExtractor`**) with **exit `0`**.
+
+### Alignment & QC (`parabricks_sample_full.bam`, `5.4G` + `2.8M` `.bai`)
+
+| Metric | Value |
+|--------|-------|
+| Total reads (`flagstat`) | **`53,317,838`** (`26,658,919` PE pairs) |
+| Mapped reads | **`52,887,733` (`99.19%`)** |
+| Properly paired | **`51,990,440` (`97.51%`)** |
+| Duplicates marked | `11,022,352` (`20.67%`) |
+| Singletons | `332,339` (`0.62%`) |
+| Cross-chr mate pairs | `564,954` (`mapQ >= 5`) |
+| Error rate (`NM / cigar`) | **`0.00332` (`0.33%`)** |
+| Mean read quality / insert size | `37.4` / `384.5 bp` |
+| Coordinate-sorted (`is_sorted`) | `1` (native BGZF, zero external sort) |
+| Contigs populated (`idxstats`) | All 24 (`chr1=4,891,391` … `chrY=192,048`, `* unmapped=430,105`) |
+
+### Full-Sample Wall-Clock Breakdown
+
+| Stage | Time | Notes |
+|-------|------|-------|
+| FM-index GPU upload (`10.07 GiB`) | **`38.50 s`** | One-time per worker / sample |
+| `gpu_kernel_s` (all `53.3M` reads) | **`0.137 s`** (`137 ms`) | Alignment kernel execution on `gfx1150` |
+| `fastq_s` (bulk FASTQ parse) | `43.29 s` | Main-thread GIL-safe |
+| `sort_markdup_s` (1 tile, `53.3M` recs) | `70.16 s` | Native coordinate sort + markdup |
+| `gather_bgzf_s` (`14.37 GB` `arena.bin`) | **`2,846.00 s`** (`47m26s`) | **#1 future optimization target** (random-access gather/BGZF emit) |
+| `map_wall_s` | `5,797.50 s` (`1h36m38s`) | Total align + sort + emit |
+| Total container wall (`MOJO_GPU_FULL_WALL_SECONDS`) | **`6,066.28 s`** (`1h41m06s`) | Exit `0` |
+
+### `GoliathExtractor` (All 24 Primary Chromosomes)
+
+Built `goliath-extractor` inside `rocm/dev-ubuntu-26.04:latest` and extracted all 24 primary chromosomes from `parabricks_sample_full.bam` (`-t 24 --chrom-parallel 4 -f hdf5`):
+
+- **Wall time:** **`17.93 s`** (across all 24 chromosomes on a `5.4G` BAM!)
+- **Outputs:** `24` `.h5` files + `26` JSON files (per-chrom QC + `.extraction_manifest.json`), `4.4M` compressed (gzip fallback since `HDF5_PLUGIN_PATH` Zstd plugin was unset).
+- **Read-retention check:** `~64%–67%` per chromosome after duplicate/MAPQ≥30 filtering (e.g., `chr19`: `1,361,326 / 2,018,012`; `chr22`: `660,943 / 991,502`; `chrY`: `123,419 / 192,049`).
+- **Expected WGS note:** `methylation_level ≈ 0.997` across chromosomes because `parabricks_sample` is a standard (non-bisulfite) WGS library where unconverted cytosines read as `C`.
+
+---
+
 ## Bugs Found & Fixed During Benchmarking
 
 1. **`37b5673` — Unsorted BAM on `device=cpu`/`host`:** `run_mojo_fq2bam_meth()` assumed `engine == "fm"` always wrote a GPU-sorted BGZF BAM, skipping `samtools fixmate -m` → `sort` → `markdup` on CPU/host runs where `run_mojo_linear_map()` streams unsorted SAM through a FIFO. Added `and str(device).lower() not in {"cpu", "host"}`.
 2. **`088151b` — Hardcoded `amdgpu:gfx942` target on consumer AMD GPUs:** Without `METHYLGRAPHER_AMDGPU_ARCH`, ROCm runs faulted with `HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION` on `gfx1150`. Added `_detect_amdgpu_arch()` (`rocminfo` `gfx*` auto-detection) with unit tests.
 3. **`ce78ad4` — Multi-batch Python 3.14 GIL `SIGSEGV`:** Above `32,768` reads, `parallelize(ov_work, 2, 2)` ran `fq_read_batch()` (calling CPython 3.14 objects) on a Mojo worker thread without holding the GIL. Moved `fq_read_batch()` onto the main thread.
+4. **`d84b670` — Startup banner architecture label:** Forwarded auto-detected `--target-accelerator` into `env["METHYLGRAPHER_AMDGPU_ARCH"]` so `linear_gpu_fm.mojo` prints `target= amdgpu:gfx1150`.
+5. **`032b8e8` — Per-batch FD/mmap exhaustion (`Errno 24`):** An initial full-sample run failed at batch `1,470` (`48.17M` reads) with `[Errno 24] Too many open files`. Refactored `BamArena` in `bam_emit.py` to write chunks sequentially into a single rolling `arena.bin` and lazily `mmap` it once on gather — the full `53.3M`-read run then completed cleanly with exit `0`.
 
-*(Cosmetic follow-up: `linear_gpu_fm.mojo` still prints `target= amdgpu:gfx942` in its startup banner even when the compiled AOT binary targets `amdgpu:gfx1150`.)*
+*(Note on WSL2 ROCm: `MODULAR_DEBUG=device-sync-mode` is required on `/dev/dxg` to prevent async queue faults during the `10.07 GiB` FM-index upload; `fq2bam_meth.py` enables it automatically whenever `MODULAR_DEBUG` is unset.)*
 
 ---
 
