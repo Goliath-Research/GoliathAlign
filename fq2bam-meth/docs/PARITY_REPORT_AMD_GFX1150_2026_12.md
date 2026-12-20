@@ -1,7 +1,7 @@
 # GoliathAlign Linear Parity & Performance Report (AMD Radeon 890M, Mojo 1.4)
 
 **Date:** 2026-12-19  
-**Repository:** `GoliathAlign` (commits through `73f336c`)  
+**Repository:** `GoliathAlign` (commits through `effb173`)  
 **Reference:** `primary24` — full primary GRCh38 (`chr1–22`, `chrX`, `chrY`; 48 `fchr*`/`rchr*` C2T/G2A contigs; `10.07 GiB` FM-index) and `chr21_22` subsets  
 **Input dataset:** NVIDIA Clara Parabricks official tutorial sample (`parabricks_sample`)
 
@@ -148,6 +148,10 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 4. **`d84b670` — Startup banner architecture label:** Forwarded auto-detected `--target-accelerator` into `env["METHYLGRAPHER_AMDGPU_ARCH"]` so `linear_gpu_fm.mojo` prints `target= amdgpu:gfx1150`.
 5. **`032b8e8` — Per-batch FD/mmap exhaustion (`Errno 24`):** An initial full-sample run failed at batch `1,470` (`48.17M` reads) with `[Errno 24] Too many open files`. Refactored `BamArena` in `bam_emit.py` to write chunks sequentially into a single rolling `arena.bin` and lazily `mmap` it once on gather — the full `53.3M`-read run then completed cleanly with exit `0`.
 6. **`73f336c` — Platform-neutral fallbacks & Mojo CPU priority:** Dropped the hardcoded `amdgpu:gfx942` fallback in `gpu-common/src/gpu_kernels.mojo` (returning `"amdgpu"` only when explicitly targeting AMD with no arch detected, and `"cpu"` for `cpu`/`host`/`intel`/`x86_64`/`auto`). Updated `numeric/python/centroid_kernels.py` `probe_device()` to return `"devicecontext-cpu"` when Mojo is present instead of `"host-python"`.
+7. **`6446395` — Neutral `intel`/`x86_64`/`auto` device resolution:** Updated both `kernel_target_label()` and `_device_api()` in `gpu_kernels.mojo`.
+8. **`231e424` — `BAM_FMREVERSE` (`0x20`) mate-strand fix:** Set `0x20` from the mate's `0x10` flag in `linear_gpu_fm.mojo`; verified `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` dropped from **`26,427,628`** → **`0`** on fresh `parabricks_chr21_22_true` run.
+9. **`effb173` — `-config` JSON / CLI flags + parallelized `gather_bgzf`:** Added `-config`, `-engine`, `-arena_dir`, `-sort_tile`, `-sort_cap`, `--write-meth-tags`, and `--no-markdup` to `fq2bam_meth.py` (`CLI > JSON > env fallback > auto-detect`), and converted `_gather_perm_to_writer()` / `_gather_perm_to_mojo_writer()` in `linear_gpu_fm.mojo` to 64K-record windowed prefix-sums with `parallelize(...)` (Mojo `1.4` explicit capture lists). Verified live on `parabricks_chr21_22_true` with zero `METHYLGRAPHER_*` env vars (`gather_bgzf_s=0.006 s`, `map_wall_s=8.86 s`, `CLI_AND_PARALLEL_GATHER_OK`).
+   - *Full-scale v2 attempt (`effb173`, zero env vars):* Processed **`47,513,600` reads (`1,450` batches, `upload_wall_s=39.40 s`)** before hitting an intermittent WSL2 `/dev/dxg` ROCm runtime fault inside `libhsa-runtime64.so.1` (`rocr::AMD::AqlQueue::HandleInsufficientScratch`, `SubmitToHwQueue fail c00002b6`), so a clean full-sample re-measurement of parallel `gather_bgzf_s` remains pending (best run on native Linux ROCm or retried after WSL2 reset).
 
 *(Note on WSL2 ROCm: `MODULAR_DEBUG=device-sync-mode` is required on `/dev/dxg` to prevent async queue faults during the `10.07 GiB` FM-index upload; `fq2bam_meth.py` enables it automatically whenever `MODULAR_DEBUG` is unset.)*
 
