@@ -747,6 +747,13 @@ def run_mojo_linear_map(
             env.setdefault("PYTHONHOME", str(root / ".pixi" / "envs" / "default"))
         if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
             env["MODULAR_DEBUG"] = "device-sync-mode"
+        if (
+            str(device).strip().lower() in {"amd", "hip", "rocm"}
+            and not env.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+            and len(accel_args) >= 2
+            and accel_args[0] == "--target-accelerator"
+        ):
+            env["METHYLGRAPHER_AMDGPU_ARCH"] = accel_args[1]
         eng = resolve_linear_engine()
         if str(device).lower() in {"cpu", "host"} and eng == "fm":
             eng = "parity"
