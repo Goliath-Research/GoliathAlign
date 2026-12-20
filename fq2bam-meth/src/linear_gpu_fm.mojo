@@ -2949,13 +2949,24 @@ def map_fastq_fm_gpu(
                                 n_total,
                             )
                         else:
-                            fq_read_batch(fq_stream, arena_spare, batch_size)
+                            # fq_read_batch uses CPython objects; run on main thread below
+                            # to keep the GIL safe under Python 3.14.
+                            pass
                     except e:
                         ov_fail[i] = 1
                         ov_err[i] = String(e)
                     ov_t[i] = _tick() - tw
 
-                parallelize(ov_work, 2, 2)
+                var tw_fq = _tick()
+                try:
+                    fq_read_batch(fq_stream, arena_spare, batch_size)
+                except e:
+                    ov_fail[1] = 1
+                    ov_err[1] = String(e)
+                ov_t[1] = _tick() - tw_fq
+
+                # Run pure-Mojo BAM pack (no Python calls).
+                ov_work(0)
                 if ov_fail[0] != 0:
                     raise AlignIoError("fm_pack_bam", out_sam, ov_err[0]).to_error()
                 if ov_fail[1] != 0:
