@@ -930,6 +930,10 @@ def _emit_bam_from_batch(
                 fl2 = fl2 | 8
             if tid2 < 0:
                 fl1 = fl1 | 8
+            if (fl2 & 16) != 0 and (fl2 & 4) == 0:
+                fl1 = fl1 | 32
+            if (fl1 & 16) != 0 and (fl1 & 4) == 0:
+                fl2 = fl2 | 32
             var ntid1 = -1
             var npos1 = -1
             var ntid2 = -1

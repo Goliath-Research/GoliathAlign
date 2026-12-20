@@ -135,8 +135,8 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 | Validation Error Type | Count | Notes |
 |-----------------------|-------|-------|
 | Header / Sort / Index / CIGAR / Quality / Mate coords | **`0`** | Clean headers, coordinate sort, `.bai` index, and CIGARs; **0 warnings** |
-| `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` | `26,427,628` | `gpu-fm` mate-reverse flag (`0x20` / `BAM_FMREVERSE`) mismatch — straightforward emitter fix |
-| `ERROR:INVALID_TAG_NM` | `3,880,994` | `7.3%` of reads; `NM` mismatch vs. `primary24.fa` (`IS_BISULFITE_SEQUENCED=false`) |
+| `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` | `26,427,628` *(pre-fix)* → **`0`** *(post-fix)* | Fixed in `linear_gpu_fm.mojo` (`BAM_FMREVERSE` / `0x20` set from mate's `0x10` flag); verified **0 errors** on fresh `parabricks_chr21_22_true` run |
+| `ERROR:INVALID_TAG_NM` | `3,880,994` | `7.3%` of reads; `gpu-fm` computes `NM` against converted `bwameth.c2t` reference while Picard checks unconverted `primary24.fa` |
 
 ---
 
