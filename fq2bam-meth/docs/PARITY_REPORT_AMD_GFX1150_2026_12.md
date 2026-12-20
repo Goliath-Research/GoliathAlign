@@ -128,6 +128,16 @@ Built `goliath-extractor` inside `rocm/dev-ubuntu-26.04:latest` and extracted al
 - **Read-retention check:** `~64%–67%` per chromosome after duplicate/MAPQ≥30 filtering (e.g., `chr19`: `1,361,326 / 2,018,012`; `chr22`: `660,943 / 991,502`; `chrY`: `123,419 / 192,049`).
 - **Expected WGS note:** `methylation_level ≈ 0.997` across chromosomes because `parabricks_sample` is a standard (non-bisulfite) WGS library where unconverted cytosines read as `C`.
 
+### GATK 4.7 / Picard `ValidateSamFile` (`EXHAUSTIVE`, `STRICT`, All `53.3M` Reads)
+
+Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY -INDEX_VALIDATION_STRINGENCY EXHAUSTIVE -VALIDATION_STRINGENCY STRICT`) across all `53,317,838` reads in **`1.66 minutes`** (`100 s`):
+
+| Validation Error Type | Count | Notes |
+|-----------------------|-------|-------|
+| Header / Sort / Index / CIGAR / Quality / Mate coords | **`0`** | Clean headers, coordinate sort, `.bai` index, and CIGARs; **0 warnings** |
+| `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` | `26,427,628` | `gpu-fm` mate-reverse flag (`0x20` / `BAM_FMREVERSE`) mismatch — straightforward emitter fix |
+| `ERROR:INVALID_TAG_NM` | `3,880,994` | `7.3%` of reads; `NM` mismatch vs. `primary24.fa` (`IS_BISULFITE_SEQUENCED=false`) |
+
 ---
 
 ## Bugs Found & Fixed During Benchmarking
