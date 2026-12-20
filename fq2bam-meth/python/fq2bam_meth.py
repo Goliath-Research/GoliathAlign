@@ -1129,25 +1129,70 @@ def run_mojo_fq2bam_meth(
 
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description="MojoFq2bamMeth portable linear WGBS Align")
+    p.add_argument("-config", default=None, help="Optional JSON config file (CLI flags override JSON; env vars are fallback only)")
     p.add_argument("-fq1", required=True)
     p.add_argument("-fq2", required=True)
     p.add_argument("-ref", required=True)
     p.add_argument("-out_bam", required=True)
     p.add_argument("-out_qc_dir", required=True)
     p.add_argument("-sample_id", required=True)
-    p.add_argument("-t", type=int, default=int(os.environ.get("METHYLGRAPHER_BWA_THREADS", "16")))
-    p.add_argument("-device", default=os.environ.get("METHYLGRAPHER_ALIGN_DEVICE", "auto"))
+    p.add_argument("-t", type=int, default=None)
+    p.add_argument("-device", default=None)
     p.add_argument("-work_dir", default=None)
-    p.add_argument("-k", type=int, default=int(os.environ.get("METHYLGRAPHER_LINEAR_K", "15")))
+    p.add_argument("-k", type=int, default=None)
     p.add_argument(
         "-cache_dir",
         default=None,
         help="Mojo linear k-mer cache (default: ${REF}.mojo_linear_k${k}/ under /work/genomes)",
     )
     p.add_argument("-target_accelerator", default=None)
-    p.add_argument("-bam_writer", choices=["mojo", "python"], default="mojo")
+    p.add_argument("-bam_writer", choices=["mojo", "python"], default=None)
+    p.add_argument("-engine", choices=["fm", "parity", "speed"], default=None)
+    p.add_argument("-arena_dir", default=None, help="Directory for rolling arena.bin (or 'ram')")
+    p.add_argument("-sort_tile", type=int, default=None)
+    p.add_argument("-sort_cap", type=int, default=None)
+    p.add_argument("--write-meth-tags", action="store_true", default=None)
+    p.add_argument("--no-markdup", action="store_true", default=None)
     p.add_argument("--no-aot", action="store_true", help="Disable cached AOT Mojo build")
     args = p.parse_args(argv)
+
+    cfg: dict[str, Any] = {}
+    if args.config:
+        cfg_path = Path(args.config)
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError(f"-config must be a JSON object: {cfg_path}")
+
+    def _pick(cli_val: Any, key: str, env_key: str, default: Any) -> Any:
+        if cli_val is not None:
+            return cli_val
+        if key in cfg and cfg[key] is not None:
+            return cfg[key]
+        raw = os.environ.get(env_key, "").strip()
+        return raw if raw else default
+
+    threads = int(_pick(args.t, "threads", "METHYLGRAPHER_BWA_THREADS", 16))
+    device = str(_pick(args.device, "device", "METHYLGRAPHER_ALIGN_DEVICE", "auto"))
+    k = int(_pick(args.k, "k", "METHYLGRAPHER_LINEAR_K", 15))
+    cache_dir_val = _pick(args.cache_dir, "cache_dir", "METHYLGRAPHER_LINEAR_CACHE_DIR", None)
+    target_accel = _pick(args.target_accelerator, "target_accelerator", "METHYLGRAPHER_TARGET_ACCELERATOR", None)
+    bam_writer = str(_pick(args.bam_writer, "bam_writer", "METHYLGRAPHER_BAM_WRITER", "mojo"))
+    engine_val = args.engine if args.engine is not None else cfg.get("linear_engine")
+    if engine_val:
+        os.environ["METHYLGRAPHER_LINEAR_ENGINE"] = str(engine_val)
+    arena_val = args.arena_dir if args.arena_dir is not None else cfg.get("arena_dir")
+    if arena_val is not None:
+        os.environ["METHYLGRAPHER_BAM_ARENA_DIR"] = str(arena_val)
+    if args.sort_tile is not None or "sort_tile" in cfg:
+        os.environ["METHYLGRAPHER_FM_SORT_TILE"] = str(args.sort_tile if args.sort_tile is not None else cfg["sort_tile"])
+    if args.sort_cap is not None or "sort_cap" in cfg:
+        os.environ["METHYLGRAPHER_FM_SORT_CAP"] = str(args.sort_cap if args.sort_cap is not None else cfg["sort_cap"])
+    if args.write_meth_tags is True or cfg.get("write_meth_tags") is True:
+        os.environ["METHYLGRAPHER_WRITE_METH_TAGS"] = "1"
+    if args.no_markdup is True or cfg.get("markdup") is False:
+        os.environ["METHYLGRAPHER_LINEAR_MARKDUP"] = "0"
+    use_aot = (not args.no_aot) and bool(cfg.get("use_aot", True))
+
     run_mojo_fq2bam_meth(
         fq1=Path(args.fq1),
         fq2=Path(args.fq2),
@@ -1155,14 +1200,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_bam=Path(args.out_bam),
         out_qc_dir=Path(args.out_qc_dir),
         sample_id=args.sample_id,
-        threads=args.t,
-        device=args.device,
+        threads=threads,
+        device=device,
         work_dir=Path(args.work_dir) if args.work_dir else None,
-        k=args.k,
-        cache_dir=Path(args.cache_dir) if args.cache_dir else None,
-        target_accelerator=args.target_accelerator,
-        bam_writer=args.bam_writer,
-        use_aot=not args.no_aot,
+        k=k,
+        cache_dir=Path(cache_dir_val) if cache_dir_val else None,
+        target_accelerator=str(target_accel) if target_accel else None,
+        bam_writer=bam_writer,
+        use_aot=use_aot,
     )
     print("MojoFq2bamMeth OK", args.out_bam)
     return 0

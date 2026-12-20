@@ -236,33 +236,65 @@ def _gather_perm_to_writer(
     while cii < n_chunks:
         chunk_addrs.append(Int(py=bam_arena.chunk_addr(cii)))
         cii += 1
-    var gout = 0
-    var gi = 0
     var bp_out = _u8_at(bam_blob_addr)
+    var win_cap = 65536
+    var win_src = List[Int](capacity=win_cap)
+    var win_dst = List[Int](capacity=win_cap)
+    var win_len = List[Int](capacity=win_cap)
+    var win_dup = List[UInt8](capacity=win_cap)
+    var gi = 0
     while gi < n:
-        var orig = Int(h_perm[unsafe_offset=gi])
-        var packed = h_rec[unsafe_offset=orig]
-        var cid = Int(packed >> 32)
-        var loc = Int(packed & 4294967295)
-        var rlen = Int(h_len[unsafe_offset=orig])
-        if gout + rlen > bam_cap:
+        win_src.clear()
+        win_dst.clear()
+        win_len.clear()
+        win_dup.clear()
+        var gout = 0
+        while gi < n and len(win_src) < win_cap:
+            var orig = Int(h_perm[unsafe_offset=gi])
+            var rlen = Int(h_len[unsafe_offset=orig])
+            if rlen > bam_cap:
+                raise Error("BAM record larger than batch buffer")
+            if gout + rlen > bam_cap and len(win_src) > 0:
+                break
+            var packed = h_rec[unsafe_offset=orig]
+            var cid = Int(packed >> 32)
+            var loc = Int(packed & 4294967295)
+            win_src.append(chunk_addrs[cid] + loc)
+            win_dst.append(gout)
+            win_len.append(rlen)
+            win_dup.append(
+                UInt8(1)
+                if (apply_dup and Int(h_dup[unsafe_offset=orig]) != 0)
+                else UInt8(0)
+            )
+            gout += rlen
+            gi += 1
+        var wn = len(win_src)
+        if wn > 0:
+            def copy_rec(k: Int) {
+                ref win_src,
+                ref win_dst,
+                ref win_len,
+                ref win_dup,
+                bam_blob_addr,
+                bp_out,
+            }:
+                var src = Pointer[UInt8, MutAnyOrigin](
+                    unsafe_from_address=win_src[k]
+                )
+                var dst = Pointer[UInt8, MutAnyOrigin](
+                    unsafe_from_address=bam_blob_addr + win_dst[k]
+                )
+                unsafe_memcpy(dest=dst, src=src, count=win_len[k])
+                if win_dup[k] != 0:
+                    _or_dup_flag(bp_out, win_dst[k])
+
+            if wn >= 128:
+                parallelize(copy_rec, wn)
+            else:
+                for k in range(wn):
+                    copy_rec(k)
             writer.write_raw(bam_blob_addr, gout)
-            gout = 0
-        if rlen > bam_cap:
-            raise Error("BAM record larger than batch buffer")
-        var src = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=chunk_addrs[cid] + loc
-        )
-        var dst = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=bam_blob_addr + gout
-        )
-        unsafe_memcpy(dest=dst, src=src, count=rlen)
-        if apply_dup and Int(h_dup[unsafe_offset=orig]) != 0:
-            _or_dup_flag(bp_out, gout)
-        gout += rlen
-        gi += 1
-    if gout > 0:
-        writer.write_raw(bam_blob_addr, gout)
 
 
 def _gather_perm_to_mojo_writer(
@@ -287,33 +319,65 @@ def _gather_perm_to_mojo_writer(
     while cii < n_chunks:
         chunk_addrs.append(Int(py=bam_arena.chunk_addr(cii)))
         cii += 1
-    var gout = 0
-    var gi = 0
     var bp_out = _u8_at(bam_blob_addr)
+    var win_cap = 65536
+    var win_src = List[Int](capacity=win_cap)
+    var win_dst = List[Int](capacity=win_cap)
+    var win_len = List[Int](capacity=win_cap)
+    var win_dup = List[UInt8](capacity=win_cap)
+    var gi = 0
     while gi < n:
-        var orig = Int(h_perm[unsafe_offset=gi])
-        var packed = h_rec[unsafe_offset=orig]
-        var cid = Int(packed >> 32)
-        var loc = Int(packed & 4294967295)
-        var rlen = Int(h_len[unsafe_offset=orig])
-        if gout + rlen > bam_cap:
+        win_src.clear()
+        win_dst.clear()
+        win_len.clear()
+        win_dup.clear()
+        var gout = 0
+        while gi < n and len(win_src) < win_cap:
+            var orig = Int(h_perm[unsafe_offset=gi])
+            var rlen = Int(h_len[unsafe_offset=orig])
+            if rlen > bam_cap:
+                raise Error("BAM record larger than batch buffer")
+            if gout + rlen > bam_cap and len(win_src) > 0:
+                break
+            var packed = h_rec[unsafe_offset=orig]
+            var cid = Int(packed >> 32)
+            var loc = Int(packed & 4294967295)
+            win_src.append(chunk_addrs[cid] + loc)
+            win_dst.append(gout)
+            win_len.append(rlen)
+            win_dup.append(
+                UInt8(1)
+                if (apply_dup and Int(h_dup[unsafe_offset=orig]) != 0)
+                else UInt8(0)
+            )
+            gout += rlen
+            gi += 1
+        var wn = len(win_src)
+        if wn > 0:
+            def copy_rec_m(k: Int) {
+                ref win_src,
+                ref win_dst,
+                ref win_len,
+                ref win_dup,
+                bam_blob_addr,
+                bp_out,
+            }:
+                var src = Pointer[UInt8, MutAnyOrigin](
+                    unsafe_from_address=win_src[k]
+                )
+                var dst = Pointer[UInt8, MutAnyOrigin](
+                    unsafe_from_address=bam_blob_addr + win_dst[k]
+                )
+                unsafe_memcpy(dest=dst, src=src, count=win_len[k])
+                if win_dup[k] != 0:
+                    _or_dup_flag(bp_out, win_dst[k])
+
+            if wn >= 128:
+                parallelize(copy_rec_m, wn)
+            else:
+                for k in range(wn):
+                    copy_rec_m(k)
             writer.write_raw(bam_blob_addr, gout)
-            gout = 0
-        if rlen > bam_cap:
-            raise Error("BAM record larger than batch buffer")
-        var src = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=chunk_addrs[cid] + loc
-        )
-        var dst = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=bam_blob_addr + gout
-        )
-        unsafe_memcpy(dest=dst, src=src, count=rlen)
-        if apply_dup and Int(h_dup[unsafe_offset=orig]) != 0:
-            _or_dup_flag(bp_out, gout)
-        gout += rlen
-        gi += 1
-    if gout > 0:
-        writer.write_raw(bam_blob_addr, gout)
 
 
 def _flush_sorted_bam_run(
