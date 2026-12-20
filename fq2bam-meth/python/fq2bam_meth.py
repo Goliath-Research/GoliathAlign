@@ -520,6 +520,32 @@ def _mojo_bin() -> List[str]:
     raise RuntimeError("mojo / pixi not found (required for Mojo linear mapper)")
 
 
+def _detect_amdgpu_arch() -> str:
+    """Detect local AMD GPU ISA (e.g. ``gfx1150``, ``gfx942``) from ``rocminfo``."""
+    rocminfo = shutil.which("rocminfo")
+    if not rocminfo:
+        return ""
+    try:
+        proc = subprocess.run(
+            [rocminfo],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Name:"):
+            tok = stripped.split(":", 1)[1].strip()
+            if tok.startswith("gfx"):
+                return tok
+    return ""
+
+
 def _mojo_target_accelerator_args(
     device: str, target_accelerator: Optional[str] = None
 ) -> List[str]:
@@ -529,6 +555,8 @@ def _mojo_target_accelerator_args(
     d = str(device).strip().lower()
     if d in {"amd", "hip", "rocm"}:
         arch = os.environ.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
+        if not arch:
+            arch = _detect_amdgpu_arch()
         if not arch:
             return []
         target = arch if ":" in arch else f"amdgpu:{arch}"

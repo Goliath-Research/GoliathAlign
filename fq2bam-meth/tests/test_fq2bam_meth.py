@@ -255,7 +255,10 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
     assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]
 
     monkeypatch.delenv("METHYLGRAPHER_AMDGPU_ARCH", raising=False)
+    monkeypatch.setattr("engine.fq2bam_meth._detect_amdgpu_arch", lambda: "")
     assert _mojo_target_accelerator_args("amd") == []
+    monkeypatch.setattr("engine.fq2bam_meth._detect_amdgpu_arch", lambda: "gfx1150")
+    assert _mojo_target_accelerator_args("amd") == ["--target-accelerator", "amdgpu:gfx1150"]
     assert _mojo_target_accelerator_args("apple") == ["--target-accelerator", "apple-m"]
     assert _mojo_target_accelerator_args("opencl") == []
     assert _mojo_target_accelerator_args("qualcomm", "qualcomm:aic100") == [
