@@ -214,17 +214,8 @@ def _pipe_refill(mut p: FastqPipe) raises:
     if n < 0:
         raise Error("FASTQ read failed")
     if n == 0:
-        # Distinguish clean EOF from pigz/gzip death (CRC/OOM/kill).
-        if p.has_proc:
-            var rc_obj = p.proc.poll()
-            if rc_obj is not None:
-                var rc = Int(py=rc_obj)
-                if rc != 0:
-                    raise Error(
-                        "FASTQ decompress failed rc="
-                        + String(rc)
-                        + " (pigz/gzip exited before EOF)"
-                    )
+        # Pure-Mojo EOF marker (no CPython calls inside worker threads).
+        # _close_pipe() checks pigz/gzip exit status on the main thread.
         p.eof = True
         return
     p.end = p.end + n

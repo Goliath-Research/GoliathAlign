@@ -173,8 +173,8 @@ Baseline GH200 (`97,871 MiB` HBM, Grace aarch64) numbers come from [`LINEAR_ENGI
 ### Estimated GH200 (96 GiB) Result With Current Code (`231e424` + `effb173` + `032b8e8`)
 - **Mapped rate:** moves from `98.33%` toward **`~99.19%`** (cutting the gap vs. Clara's `99.68%` from `1.35%` to **`~0.49%`**), now with **`0` GATK 4.7 `MISMATCH_FLAG_MATE_NEG_STRAND` errors**.
 - **`emit_s`:** parallel 64K-record gather on Grace's 72 ARM cores should trim the prior `60 s` (BGZF `25 s`) down toward **`~35–45 s`**.
-- **Projected `map_wall_s` on GH200:** **`~75–95 s`** — competitive with (and potentially matching/beating) Clara `GPU-PBBWA mem` (**`83.8 s`**).
-  - *Caveat:* `ce78ad4` moved `fq_read_batch()` back onto the main thread for Python 3.14 GIL safety, which may re-expose part of `fastq_s = 32 s` until FASTQ parsing is pure-Mojo / zero-CPython.
+- **Projected `map_wall_s` on GH200:** **`~70–85 s`** — competitive with (and potentially matching/beating) Clara `GPU-PBBWA mem` (**`83.8 s`**).
+  - *Resolved caveat:* Removing the single `p.proc.poll()` CPython call from `_pipe_refill()` in `linear_fastq.mojo` made `fq_read_batch()` 100% pure Mojo / zero-CPython and re-enabled `pack ∥ fq` `parallelize(ov_work, 2, 2)` overlap cleanly (verified on multi-batch `parabricks_chr21_22`, `200,000` reads, exit `0`, zero `METHYLGRAPHER_*` env vars).
 
 ---
 
