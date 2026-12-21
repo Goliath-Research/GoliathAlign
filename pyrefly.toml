@@ -17,6 +17,8 @@ project-includes = [
   "methylgrapher/tests",
   "numeric/python",
   "numeric/tests",
+  "pod5/python",
+  "pod5/tests",
 ]
 
 project-excludes = [
@@ -34,6 +36,7 @@ search-path = [
   "gpu-common/python",
   "methylgrapher/scripts",
   "numeric/python",
+  "pod5/python",
 ]
 
 # Matches the Python version solved in pixi.lock (spec is >=3.14,<3.15).
