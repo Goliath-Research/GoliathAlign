@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# bin/goliath-align — GoliathAlign canonical top-level CLI launcher.
+#
+# Dispatches to the top-level Mojo entrypoint (`cli/main.mojo`) when
+# `METHYLGRAPHER_ENGINE=mojo`, or the Python orchestration CLI (`engine.cli`).
+# `bin/methylGrapher` is retained as a thin compatibility shim forwarding here.
+
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+
+export PATH="$HOME/.pixi/bin:$PATH"
+
+cd "$REPO_ROOT"
+
+# Mojo include paths for all peer sub-packages.
+MOJO_I=(
+  -I cli
+  -I gpu-common/src
+  -I fq2bam-meth/src
+  -I giraffe/src
+  -I longread/src
+  -I methylgrapher/src
+  -I numeric/src
+)
+
+export PYTHONPATH="${REPO_ROOT}/methylgrapher:${REPO_ROOT}/giraffe/scripts:${REPO_ROOT}/giraffe/python:${REPO_ROOT}/fq2bam-meth/python:${REPO_ROOT}/longread/python:${REPO_ROOT}/gpu-common/python${PYTHONPATH:+:$PYTHONPATH}"
+
+if [[ "${METHYLGRAPHER_ENGINE:-}" == "mojo" ]]; then
+    # Explicit CLI flags override env vars and automatic platform detection.
+    CLI_TARGET_ACCELERATOR=""
+    prev_tok=""
+    for tok in "$@"; do
+        case "$prev_tok" in
+            -target_accelerator|--target_accelerator|--target-accelerator)
+                CLI_TARGET_ACCELERATOR="$tok"
+                prev_tok=""
+                continue
+                ;;
+        esac
+        case "$tok" in
+            -target_accelerator=*|--target_accelerator=*|--target-accelerator=*)
+                CLI_TARGET_ACCELERATOR="${tok#*=}"
+                ;;
+            -target_accelerator|--target_accelerator|--target-accelerator)
+                prev_tok="$tok"
+                ;;
+        esac
+    done
+
+    TARGET_ACCELERATOR="${CLI_TARGET_ACCELERATOR:-${METHYLGRAPHER_TARGET_ACCELERATOR:-}}"
+    if [[ -z "$TARGET_ACCELERATOR" ]]; then
+        if [[ -n "${METHYLGRAPHER_AMDGPU_ARCH:-}" ]]; then
+            TARGET_ACCELERATOR="amdgpu:${METHYLGRAPHER_AMDGPU_ARCH}"
+        elif [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+            TARGET_ACCELERATOR="apple-m"
+        elif command -v nvidia-smi >/dev/null 2>&1; then
+            NV_CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d '[:space:].')"
+            if [[ -n "$NV_CC" && "$NV_CC" -ge 80 ]] 2>/dev/null; then
+                TARGET_ACCELERATOR="nvidia:sm_${NV_CC}"
+            fi
+        elif command -v rocminfo >/dev/null 2>&1; then
+            AMD_GFX="$(rocminfo 2>/dev/null | awk '/Name:[[:space:]]*gfx/{print $2; exit}')"
+            if [[ -n "$AMD_GFX" ]]; then
+                TARGET_ACCELERATOR="amdgpu:${AMD_GFX}"
+            fi
+        fi
+    fi
+
+    ACCEL_ARGS=()
+    if [[ -n "$TARGET_ACCELERATOR" ]]; then
+        ACCEL_ARGS=(--target-accelerator "$TARGET_ACCELERATOR")
+    fi
+
+    # Build/use an AOT binary automatically whenever a C linker is available.
+    if command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1; then
+        CACHE_ROOT="${TMPDIR:-/tmp}/goliath_align_aot"
+        if mkdir -p "$CACHE_ROOT" 2>/dev/null && [[ -w "$CACHE_ROOT" ]]; then
+            SRC_HASH="$(
+                {
+                    printf '%s\n' "${TARGET_ACCELERATOR:-host}"
+                    pixi run mojo --version 2>/dev/null || echo "mojo"
+                    find cli gpu-common/src fq2bam-meth/src giraffe/src longread/src methylgrapher/src numeric/src \
+                        -type f -name '*.mojo' 2>/dev/null | LC_ALL=C sort | xargs sha256sum 2>/dev/null
+                } | sha256sum | awk '{print $1}'
+            )"
+            CACHED_BIN="${CACHE_ROOT}/goliath-align_${SRC_HASH:0:16}"
+            if [[ ! -x "$CACHED_BIN" ]]; then
+                TMP_BIN="${CACHED_BIN}.tmp.$$"
+                if pixi run mojo build "${ACCEL_ARGS[@]}" \
+                    "${MOJO_I[@]}" cli/main.mojo -o "$TMP_BIN" 2>/dev/null; then
+                    mv -f "$TMP_BIN" "$CACHED_BIN"
+                else
+                    rm -f "$TMP_BIN"
+                fi
+            fi
+            if [[ -x "$CACHED_BIN" ]]; then
+                if [[ -d "${REPO_ROOT}/.pixi/envs/default/lib" ]]; then
+                    export LD_LIBRARY_PATH="${REPO_ROOT}/.pixi/envs/default/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                    export PYTHONHOME="${PYTHONHOME:-${REPO_ROOT}/.pixi/envs/default}"
+                fi
+                exec "$CACHED_BIN" "$@"
+            fi
+        fi
+    fi
+
+    exec pixi run mojo run "${ACCEL_ARGS[@]}" \
+        "${MOJO_I[@]}" cli/main.mojo "$@"
+else
+    exec pixi run python -m engine.cli "$@"
+fi
