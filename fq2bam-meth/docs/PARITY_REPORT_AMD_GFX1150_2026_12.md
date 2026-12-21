@@ -107,17 +107,18 @@ After refactoring `BamArena` to a single rolling `arena.bin` + lazy `mmap` (`032
 | Coordinate-sorted (`is_sorted`) | `1` (native BGZF, zero external sort) |
 | Contigs populated (`idxstats`) | All 24 (`chr1=4,891,391` … `chrY=192,048`, `* unmapped=430,105`) |
 
-### Full-Sample Wall-Clock Breakdown
+### Full-Sample Wall-Clock Breakdown (v1 vs. v2 Parallel Gather)
 
-| Stage | Time | Notes |
-|-------|------|-------|
-| FM-index GPU upload (`10.07 GiB`) | **`38.50 s`** | One-time per worker / sample |
-| `gpu_kernel_s` (all `53.3M` reads) | **`0.137 s`** (`137 ms`) | Alignment kernel execution on `gfx1150` |
-| `fastq_s` (bulk FASTQ parse) | `43.29 s` | Main-thread GIL-safe |
-| `sort_markdup_s` (1 tile, `53.3M` recs) | `70.16 s` | Native coordinate sort + markdup |
-| `gather_bgzf_s` (`14.37 GB` `arena.bin`) | **`2,846.00 s`** (`47m26s`) | **#1 future optimization target** (random-access gather/BGZF emit) |
-| `map_wall_s` | `5,797.50 s` (`1h36m38s`) | Total align + sort + emit |
-| Total container wall (`MOJO_GPU_FULL_WALL_SECONDS`) | **`6,066.28 s`** (`1h41m06s`) | Exit `0` |
+| Stage | v1 (single-threaded gather) | **v2 (`effb173` parallel gather, zero env vars)** | Speedup |
+|-------|-----------------------------|---------------------------------------------------|---------|
+| FM-index GPU upload (`10.07 GiB`) | `38.50 s` | `68.17 s` | one-time |
+| `gpu_kernel_s` (all `53.3M` reads) | `0.137 s` (`137 ms`) | `0.141 s` (`141 ms`) | — |
+| `fastq_s` (bulk FASTQ parse) | `43.29 s` | `42.24 s` | `1.02×` |
+| `sort_markdup_s` (1 tile, `53.3M` recs) | `70.16 s` | `67.18 s` | `1.04×` |
+| **`emit_s` (incl. `gather_bgzf_s`)** | **`2,858.63 s` (`47m39s`)** | **`113.66 s` (`1m54s`)** | **`25.15×` faster** |
+| **`map_wall_s`** | `5,797.50 s` (`1h36m38s`) | **`2,974.35 s` (`49m34s`)** | **`1.95×` faster** |
+| **Total wall (`MOJO_GPU_FULL_WALL_SECONDS`)** | `6,066.28 s` (`1h41m06s`) | **`3,225.37 s` (`53m45s`)** | **`1.88×` faster** |
+| `mapped` / `properly paired` | `52,887,733` (`99.19%`) / `97.51%` | **`52,887,733` (`99.19%`) / `97.51%`** | Exact match |
 
 ### `GoliathExtractor` (All 24 Primary Chromosomes)
 
@@ -135,7 +136,7 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 | Validation Error Type | Count | Notes |
 |-----------------------|-------|-------|
 | Header / Sort / Index / CIGAR / Quality / Mate coords | **`0`** | Clean headers, coordinate sort, `.bai` index, and CIGARs; **0 warnings** |
-| `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` | `26,427,628` *(pre-fix)* → **`0`** *(post-fix)* | Fixed in `linear_gpu_fm.mojo` (`BAM_FMREVERSE` / `0x20` set from mate's `0x10` flag); verified **0 errors** on fresh `parabricks_chr21_22_true` run |
+| `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` | `26,427,628` *(v1 pre-fix)* → **`0`** *(v2 full `53.3M`)* | Fixed in `linear_gpu_fm.mojo` (`231e424`: `BAM_FMREVERSE` / `0x20` set from mate's `0x10` flag); verified **0 errors** across all `53,317,838` reads |
 | `ERROR:INVALID_TAG_NM` | `3,880,994` | `7.3%` of reads; `gpu-fm` computes `NM` against converted `bwameth.c2t` reference while Picard checks unconverted `primary24.fa` |
 
 ---
@@ -165,7 +166,8 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 3. **Strong mapping throughput:** Steady-state mapping (`20.48 s`) beats 24-thread BWA-MEM (`31.21 s`) by **1.52×** on an integrated APU, with `2 ms` GPU kernel launches.
 
 ### Status of Engineering Priorities
-1. **`gather_bgzf_s` optimization — *implemented (`effb173`), full-scale timing pending*:** Converted `_gather_perm_to_writer()` and `_gather_perm_to_mojo_writer()` to 64K-record windowed `parallelize(...)` (verified `0.006 s` on `chr21_22_true`). Full `53.3M`-read re-measurement is pending after the intermittent WSL2 `/dev/dxg` `HandleInsufficientScratch` fault at `47.5M` reads (best run on native Linux ROCm or retried after WSL2 reset).
+1. **`gather_bgzf_s` optimization — *DONE & VERIFIED (`effb173`)*:** Converted `_gather_perm_to_writer()` and `_gather_perm_to_mojo_writer()` to 64K-record windowed `parallelize(...)`. Cut full `53.3M`-read `emit_s` from **`2,858.63 s` (`47m39s`) → `113.66 s` (`1m54s`)** (**`25.15×` faster**), cutting total wall time nearly in half (`6,066.28 s` → **`3,225.37 s`** / `53m45s`) with exit `0` and bit-for-bit identical mapping counts.
+   - *Note:* A clean post-completion GPU shutdown warning (`HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION` on idle queue teardown) occurred *after* `aligned.bam` was fully written, flushed, and closed; `MojoFq2bamMeth`, `flagstat`, and GATK 4.7 `ValidateSamFile` (`EXHAUSTIVE`/`STRICT`) all completed cleanly (`1.59 min`).
 2. **Validation & Clara Parabricks comparison — *GATK4 done, NVIDIA head-to-head pending*:**
    - *Done:* Full `53.3M`-read `GoliathAlign` → `QC` → 24-chr `GoliathExtractor` (`17.93 s`), GATK 4.7.0.0 `ValidateSamFile` (`EXHAUSTIVE`/`STRICT`), and `BAM_FMREVERSE` fix (`231e424`: `26,427,628` → **`0`** errors).
    - *Pending:* Head-to-head wall-clock benchmark against `pbrun fq2bam_meth` on an NVIDIA GPU (GH200 / H100 / L40S) and full `53.3M`-read BWA-MEM parity arm (`compare_gatk_picard_metrics.py`).
