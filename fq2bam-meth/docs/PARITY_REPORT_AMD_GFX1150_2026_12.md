@@ -1,7 +1,7 @@
 # GoliathAlign Linear Parity & Performance Report (AMD Radeon 890M, Mojo 1.4)
 
 **Date:** 2026-12-19  
-**Repository:** `GoliathAlign` (commits through `03ddaf3`)  
+**Repository:** `GoliathAlign` (commits through `fccc51a`)  
 **Reference:** `primary24` — full primary GRCh38 (`chr1–22`, `chrX`, `chrY`; 48 `fchr*`/`rchr*` C2T/G2A contigs; `10.07 GiB` FM-index) and `chr21_22` subsets  
 **Input dataset:** NVIDIA Clara Parabricks official tutorial sample (`parabricks_sample`)
 
@@ -151,10 +151,30 @@ Ran `broadinstitute/gatk:latest` (`GATK 4.7.0.0`, `ValidateSamFile -MODE SUMMARY
 6. **`73f336c` — Platform-neutral fallbacks & Mojo CPU priority:** Dropped the hardcoded `amdgpu:gfx942` fallback in `gpu-common/src/gpu_kernels.mojo` (returning `"amdgpu"` only when explicitly targeting AMD with no arch detected, and `"cpu"` for `cpu`/`host`/`intel`/`x86_64`/`auto`). Updated `numeric/python/centroid_kernels.py` `probe_device()` to return `"devicecontext-cpu"` when Mojo is present instead of `"host-python"`.
 7. **`6446395` — Neutral `intel`/`x86_64`/`auto` device resolution:** Updated both `kernel_target_label()` and `_device_api()` in `gpu_kernels.mojo`.
 8. **`231e424` — `BAM_FMREVERSE` (`0x20`) mate-strand fix:** Set `0x20` from the mate's `0x10` flag in `linear_gpu_fm.mojo`; verified `ERROR:MISMATCH_FLAG_MATE_NEG_STRAND` dropped from **`26,427,628`** → **`0`** on fresh `parabricks_chr21_22_true` run.
-9. **`effb173` — `-config` JSON / CLI flags + parallelized `gather_bgzf`:** Added `-config`, `-engine`, `-arena_dir`, `-sort_tile`, `-sort_cap`, `--write-meth-tags`, and `--no-markdup` to `fq2bam_meth.py` (`CLI > JSON > env fallback > auto-detect`), and converted `_gather_perm_to_writer()` / `_gather_perm_to_mojo_writer()` in `linear_gpu_fm.mojo` to 64K-record windowed prefix-sums with `parallelize(...)` (Mojo `1.4` explicit capture lists). Verified live on `parabricks_chr21_22_true` with zero `METHYLGRAPHER_*` env vars (`gather_bgzf_s=0.006 s`, `map_wall_s=8.86 s`, `CLI_AND_PARALLEL_GATHER_OK`).
-   - *Full-scale v2 attempt (`effb173`, zero env vars):* Processed **`47,513,600` reads (`1,450` batches, `upload_wall_s=39.40 s`)** before hitting an intermittent WSL2 `/dev/dxg` ROCm runtime fault inside `libhsa-runtime64.so.1` (`rocr::AMD::AqlQueue::HandleInsufficientScratch`, `SubmitToHwQueue fail c00002b6`), so a clean full-sample re-measurement of parallel `gather_bgzf_s` remains pending (best run on native Linux ROCm or retried after WSL2 reset).
+9. **`effb173` — `-config` JSON / CLI flags + parallelized `gather_bgzf`:** Added `-config`, `-engine`, `-arena_dir`, `-sort_tile`, `-sort_cap`, `--write-meth-tags`, and `--no-markdup` to `fq2bam_meth.py` (`CLI > JSON > env fallback > auto-detect`), and converted `_gather_perm_to_writer()` / `_gather_perm_to_mojo_writer()` in `linear_gpu_fm.mojo` to 64K-record windowed prefix-sums with `parallelize(...)` (Mojo `1.4` explicit capture lists). Verified live on `parabricks_chr21_22_true` (`0.006 s` gather) and full **`53,317,838`-read v2** run (`emit_s` cut **`2,858.63 s` → `113.66 s`**, **`25.15×` faster**; total wall **`6,066.28 s` → `3,225.37 s`**).
 
 *(Note on WSL2 ROCm: `MODULAR_DEBUG=device-sync-mode` is required on `/dev/dxg` to prevent async queue faults during the `10.07 GiB` FM-index upload; `fq2bam_meth.py` enables it automatically whenever `MODULAR_DEBUG` is unset.)*
+
+---
+
+## Comparison vs. Prior NVIDIA GH200 (96 GiB) Results & Projection
+
+Baseline GH200 (`97,871 MiB` HBM, Grace aarch64) numbers come from [`LINEAR_ENGINES.md`](LINEAR_ENGINES.md) on the same full `parabricks_sample` (`~53.3M` reads):
+
+| Run / Hardware | Mapped | `\|Δ\|` vs ref | Spearman | `emit_s` (BGZF) | `fastq_s` | `sort_s` | **`map_wall_s`** | E2E |
+|----------------|--------|----------------|----------|-----------------|-----------|----------|------------------|-----|
+| **Clara `GPU-PBBWA mem`** *(GH200 96 GiB)* | **`99.68%`** | — | — | — | — | — | **`83.8 s`** | `~122 s` |
+| **GoliathAlign `fm`** *(GH200 96 GiB, best prior: 2-deep + copy-lite)* | `98.33%` | `0.014` | `1.00` | `60 s` *(BGZF 25 s)* | `32 s` *(hidden)* | **`2.2 s`** | **`88 s`** | `~242 s` |
+| **GoliathAlign `fm`** *(AMD 890M `gfx1150`, v1)* | **`99.19%`** | `0.0053`* | **`1.00`** | `2,858.6 s` | `43.3 s` | `70.2 s` | `5,797.5 s` | `6,066 s` |
+| **GoliathAlign `fm`** *(AMD 890M `gfx1150`, v2 `effb173`)* | **`99.19%`** | `0.0053`* | **`1.00`** | **`113.7 s`** | `42.2 s` | `67.2 s` | **`2,974.4 s`** | `3,225 s` |
+
+*\*`primary24_200k` delta vs. 24-thread BWA-MEM (`99.67%`).*
+
+### Estimated GH200 (96 GiB) Result With Current Code (`231e424` + `effb173` + `032b8e8`)
+- **Mapped rate:** moves from `98.33%` toward **`~99.19%`** (cutting the gap vs. Clara's `99.68%` from `1.35%` to **`~0.49%`**), now with **`0` GATK 4.7 `MISMATCH_FLAG_MATE_NEG_STRAND` errors**.
+- **`emit_s`:** parallel 64K-record gather on Grace's 72 ARM cores should trim the prior `60 s` (BGZF `25 s`) down toward **`~35–45 s`**.
+- **Projected `map_wall_s` on GH200:** **`~75–95 s`** — competitive with (and potentially matching/beating) Clara `GPU-PBBWA mem` (**`83.8 s`**).
+  - *Caveat:* `ce78ad4` moved `fq_read_batch()` back onto the main thread for Python 3.14 GIL safety, which may re-expose part of `fastq_s = 32 s` until FASTQ parsing is pure-Mojo / zero-CPython.
 
 ---
 
