@@ -15,15 +15,15 @@ Pixi solves the Mojo / MAX toolchain, Python, pytest, and Pyrefly for `linux-64`
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash   # once, if pixi is not on PATH
 pixi install
-./bin/methylGrapher help
+./bin/goliath-align help
 ```
 
 `samtools` is required for `MojoFq2bamMeth` (it is not a pixi dependency). `bwa` is required only when `METHYLGRAPHER_LINEAR_MAPPER=bwa` or when the Mojo mapper fails and falls back. `vg` is required for `PrepareGenome` and for the `cpu_vg` graph aligner.
 
-From a checkout, `./bin/methylGrapher` runs the Python engine (`python -m engine.cli`) through pixi. Set `METHYLGRAPHER_ENGINE=mojo` to compile and run `methylgrapher/src/main.mojo` instead. Both entry points accept `MojoFq2bamMeth` and call `engine.fq2bam_meth`.
+From a checkout, `./bin/goliath-align` is the canonical top-level CLI (`./bin/methylGrapher` forwards to it for compatibility). Set `METHYLGRAPHER_ENGINE=mojo` to compile and run `cli/main.mojo` instead. Both entry points accept `MojoFq2bamMeth` and call `engine.fq2bam_meth`.
 
 ```bash
-METHYLGRAPHER_ENGINE=mojo ./bin/methylGrapher help
+METHYLGRAPHER_ENGINE=mojo ./bin/goliath-align help
 pixi run typecheck
 pixi run python -m pytest
 ```

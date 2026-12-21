@@ -223,7 +223,7 @@ def build_mojo_giraffe_gbz_cmd(
     fq2_arg = f" -fq2 {fq2}" if fq2 else ""
     zip_arg = f' -zipcodes "{zipcodes}"' if zipcodes else ""
     out = (out_gaf or "").strip()
-    # MojoGiraffe lives in the Mojo CLI (methylgrapher/src/main.mojo), not
+    # MojoGiraffe lives in the top-level Mojo CLI (cli/main.mojo), not
     # the Python engine. Force METHYLGRAPHER_ENGINE=mojo for host + image bins.
     # Emit-time named-coords only when an index is ready (explicit or fleet default).
     env_prefix = 'METHYLGRAPHER_ENGINE=mojo '

@@ -35,7 +35,7 @@ A git checkout and the jammy tarball do not start the same way.
 
 | Tree | Default process | Other process |
 |------|-----------------|---------------|
-| Checkout `bin/methylGrapher` | `pixi run python -m engine.cli` | `METHYLGRAPHER_ENGINE=mojo` runs cached AOT `mojo build --target-accelerator … methylgrapher/src/main.mojo` when a C linker is available, or falls back to `mojo run` |
+| Checkout `bin/goliath-align` (`bin/methylGrapher` shim) | `pixi run python -m engine.cli` | `METHYLGRAPHER_ENGINE=mojo` runs cached AOT `mojo build --target-accelerator … cli/main.mojo` when a C linker is available, or falls back to `mojo run` |
 | Jammy `goliath-align/bin/methylGrapher` | Bundled `mojo src/main.mojo` when `mojo-env/bin/mojo` exists | `METHYLGRAPHER_MCALL_ENGINE=python` runs `python -m engine.cli`. The same Python command is the fallback when `mojo` is absent |
 
 `MojoFq2bamMeth` on either launcher ends in `fq2bam-meth/python/fq2bam_meth.py` (copied to `engine/fq2bam_meth.py` in a flat tree or in the tarball). The map kernel is still `linear_mapper.mojo`.

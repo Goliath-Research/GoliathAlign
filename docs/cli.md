@@ -23,7 +23,7 @@ The Python engine (`engine/cli.py`, methylGrapher 0.2.0 plus the Mojo cutover) a
 
 An unknown command prints `Unknown command:` and exits 1. An argument that does not start with `-` prints `Unknown argument:` and exits 1. `MojoFq2bamMeth` is the exception: its remaining arguments are parsed by argparse (`-fq1`, `-fq2`, …).
 
-The Mojo CLI (`methylgrapher/src/main.mojo`, version string `0.1.0-mojo`) adds `MojoGiraffe` and handles `help`, `vg_check`, `Align`, `MethylCall`, `MergeCpG`, and `ConversionRate` in Mojo unless `METHYLGRAPHER_MCALL_ENGINE=python`. `PrepareGenome`, `Main`, and `MergeGAF` are forwarded to `engine.cli`. `MojoFq2bamMeth`, `MojoLongReadAlign`, and `MojoMotifProfile` are forwarded there as well; their hot loops run in native Mojo (`linear_mapper.mojo`, `longread_mapper.mojo`, `motif_engine.mojo`).
+The Mojo CLI (`cli/main.mojo`, version string `0.1.0-mojo`, launched via `bin/goliath-align`) adds `MojoGiraffe` and handles `help`, `vg_check`, `Align`, `MethylCall`, `MergeCpG`, and `ConversionRate` in Mojo unless `METHYLGRAPHER_MCALL_ENGINE=python`. `PrepareGenome`, `Main`, and `MergeGAF` are forwarded to `engine.cli`. `MojoFq2bamMeth`, `MojoLongReadAlign`, and `MojoMotifProfile` are forwarded there as well; their hot loops run in native Mojo (`linear_mapper.mojo`, `longread_mapper.mojo`, `motif_engine.mojo`).
 
 Flags are `-key value` (one dash, even for multi-letter names). `-t` and `-thread` both set the thread count on the Python engine.
 

@@ -49,8 +49,8 @@ def help_text() -> String:
     var mapq = String(DEFAULT_MINIMUM_MAPQ)
 
     var body = String(
-        "Usage: mojo src/main.mojo <command> <arguments>\n"
-        "Or (via bin/methylGrapher): methylGrapher <command> <arguments>\n"
+        "Usage: mojo cli/main.mojo <command> <arguments>\n"
+        "Or (via bin/goliath-align): goliath-align <command> <arguments>\n"
         "Commands:\n"
         "    help\n"
         "    PrepareGenome\n"
@@ -135,7 +135,7 @@ def help_text() -> String:
         "    methylGrapher vg_check [-vg_path <path>]\n"
     )
 
-    return "\n\n" + header() + "\n\nmethylGrapher-mojo\nVersion: " + VERSION + "\n\n" + body + "\n\n"
+    return "\n\n" + header() + "\n\nGoliathAlign\nVersion: " + VERSION + "\n\n" + body + "\n\n"
 
 
 def get_kv_value(args: List[String], key: String, default: String) -> String:
