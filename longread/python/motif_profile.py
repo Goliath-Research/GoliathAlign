@@ -515,38 +515,51 @@ def discover_denovo_motifs(
             for m in r_pat.finditer(seq):
                 explained_sites.add((cname, m.start() + rc_off + 1, "-"))
 
-    # 2) Type I bipartite motifs: 3-mer prefix + N{4..8} + 3-mer suffix (m6A / m4C)
+    # 2) Type I bipartite motifs: (3,3), (3,4), (4,3) flanks + N{4..8} spacer (m6A / m4C)
+    # e.g. EcoKI AACNNNNNNGTGC (3+6+4) / GCACNNNNNNGTT (4+6+3)
     bipartite_candidates: List[Tuple[str, int, int, int]] = []
-    for spacer in range(4, 9):
-        total_len = 6 + spacer
-        for mod_off0 in (0, 1, 2):
-            left = mod_off0
-            right = total_len - 1 - mod_off0
-            bcounts: Dict[str, List[int]] = {}
-            for cname, pos_1b, strand, is_m in covered_sites:
-                if is_m and (cname, pos_1b, strand) in explained_sites:
-                    continue
-                win = _oriented_window(contigs[cname], pos_1b, strand, left, right)
-                if win is None or any(ch not in "ACGT" for ch in win):
-                    continue
-                if win[mod_off0] != target_base:
-                    continue
-                key = f"{win[:3]}{'N' * spacer}{win[-3:]}"
-                rec = bcounts.setdefault(key, [0, 0])
-                rec[1] += 1
-                if is_m:
-                    rec[0] += 1
-            for bmotif, (m_cnt, tot_cnt) in bcounts.items():
-                if m_cnt >= min_motif_sites and tot_cnt >= min_motif_sites:
-                    frac = m_cnt / tot_cnt
-                    if frac >= min_motif_fraction and frac > bg_rate + 0.15:
-                        bipartite_candidates.append((bmotif, mod_off0 + 1, m_cnt, tot_cnt))
+    for pre, suf in ((3, 3), (3, 4), (4, 3)):
+        for spacer in range(4, 9):
+            total_len = pre + suf + spacer
+            for mod_off0 in range(pre):
+                left = mod_off0
+                right = total_len - 1 - mod_off0
+                bcounts: Dict[str, List[int]] = {}
+                for cname, pos_1b, strand, is_m in covered_sites:
+                    if is_m and (cname, pos_1b, strand) in explained_sites:
+                        continue
+                    win = _oriented_window(contigs[cname], pos_1b, strand, left, right)
+                    if win is None or any(ch not in "ACGT" for ch in win):
+                        continue
+                    if win[mod_off0] != target_base:
+                        continue
+                    key = f"{win[:pre]}{'N' * spacer}{win[-suf:]}"
+                    rec = bcounts.setdefault(key, [0, 0])
+                    rec[1] += 1
+                    if is_m:
+                        rec[0] += 1
+                for bmotif, (m_cnt, tot_cnt) in bcounts.items():
+                    if m_cnt >= min_motif_sites and tot_cnt >= min_motif_sites:
+                        frac = m_cnt / tot_cnt
+                        if frac >= min_motif_fraction and frac > bg_rate + 0.15:
+                            bipartite_candidates.append((bmotif, mod_off0 + 1, m_cnt, tot_cnt))
 
-    bipartite_candidates.sort(key=lambda x: (-(x[2] / max(1, x[3])), -x[2], x[0]))
-    for bmotif, mpos, _, _ in bipartite_candidates[:16]:
-        prefix = bmotif[:3]
-        if any(s_motif in prefix for s_motif, _, _, _ in selected_items):
+    bipartite_candidates.sort(key=lambda x: (-(x[2] / max(1, x[3])), -x[2], -_non_n_len(x[0]), x[0]))
+    filtered_bipartite: List[Tuple[str, int, int, int]] = []
+    for bmotif, mpos, m_cnt, tot_cnt in bipartite_candidates:
+        first_n = bmotif.find("N")
+        last_n = bmotif.rfind("N")
+        prefix = bmotif[:first_n] if first_n >= 0 else bmotif
+        suffix = bmotif[last_n + 1 :] if last_n >= 0 else ""
+        if any(s_motif in prefix or s_motif in suffix for s_motif, _, _, _ in selected_items):
             continue
+        filtered_bipartite.append((bmotif, mpos, m_cnt, tot_cnt))
+        if len(filtered_bipartite) >= 32:
+            break
+
+    bi_selected: List[Tuple[str, int, int, float]] = []
+    bi_results: List[Dict[str, Any]] = []
+    for bmotif, mpos, _, _ in filtered_bipartite:
         ev = evaluate_motif(
             bmotif,
             context,
@@ -562,7 +575,10 @@ def discover_denovo_motifs(
             and ev["fraction_methylated_sites"] >= min_motif_fraction
             and ev["enrichment_score"] >= 2.0
         ):
-            results.append(ev)
+            bi_selected.append((bmotif, mpos, ev["n_methylated_sites"], ev["fraction_methylated_sites"]))
+            bi_results.append(ev)
+    _, bi_results = _prune_subsumed_motifs(bi_selected, bi_results)
+    results.extend(bi_results)
 
     return results
 
@@ -750,11 +766,12 @@ def discover_denovo_motifs_mojo(
     x_jobs = [f"X\t{s_motif}\t{s_pos}" for s_motif, s_pos, _, _ in selected_items]
     b_specs: List[Tuple[int, int, int, int, str, bool]] = []
     b_meta: List[int] = []
-    for spacer in range(4, 9):
-        total_len = 6 + spacer
-        for mod_off0 in (0, 1, 2):
-            b_specs.append((mod_off0, total_len - 1 - mod_off0, 3, 3, target_base, True))
-            b_meta.append(mod_off0)
+    for pre, suf in ((3, 3), (3, 4), (4, 3)):
+        for spacer in range(4, 9):
+            total_len = pre + suf + spacer
+            for mod_off0 in range(pre):
+                b_specs.append((mod_off0, total_len - 1 - mod_off0, pre, suf, target_base, True))
+                b_meta.append(mod_off0)
     bipartite_candidates: List[Tuple[str, int, int, int]] = []
     for mod_off0, bins in zip(b_meta, engine.window_counts(b_specs, pre_jobs=x_jobs)):
         for bmotif, m_cnt, tot_cnt in bins:
@@ -762,19 +779,30 @@ def discover_denovo_motifs_mojo(
                 frac = m_cnt / tot_cnt
                 if frac >= min_motif_fraction and frac > bg_rate + 0.15:
                     bipartite_candidates.append((bmotif, mod_off0 + 1, m_cnt, tot_cnt))
-    bipartite_candidates.sort(key=lambda x: (-(x[2] / max(1, x[3])), -x[2], x[0]))
-    todo = [
-        (bmotif, mpos)
-        for bmotif, mpos, _, _ in bipartite_candidates[:16]
-        if not any(s_motif in bmotif[:3] for s_motif, _, _, _ in selected_items)
-    ]
+    bipartite_candidates.sort(key=lambda x: (-(x[2] / max(1, x[3])), -x[2], -_non_n_len(x[0]), x[0]))
+    todo: List[Tuple[str, int]] = []
+    for bmotif, mpos, _, _ in bipartite_candidates:
+        first_n = bmotif.find("N")
+        last_n = bmotif.rfind("N")
+        prefix = bmotif[:first_n] if first_n >= 0 else bmotif
+        suffix = bmotif[last_n + 1 :] if last_n >= 0 else ""
+        if any(s_motif in prefix or s_motif in suffix for s_motif, _, _, _ in selected_items):
+            continue
+        todo.append((bmotif, mpos))
+        if len(todo) >= 32:
+            break
+    bi_selected: List[Tuple[str, int, int, float]] = []
+    bi_results: List[Dict[str, Any]] = []
     for ev in engine.evaluate_many([(m, context, pos, "", "denovo_type_i", bg_rate) for m, pos in todo]):
         if (
             ev["n_methylated_sites"] >= min_motif_sites
             and ev["fraction_methylated_sites"] >= min_motif_fraction
             and ev["enrichment_score"] >= 2.0
         ):
-            results.append(ev)
+            bi_selected.append((ev["motif"], ev["mod_position"], ev["n_methylated_sites"], ev["fraction_methylated_sites"]))
+            bi_results.append(ev)
+    _, bi_results = _prune_subsumed_motifs(bi_selected, bi_results)
+    results.extend(bi_results)
     return results
 
 

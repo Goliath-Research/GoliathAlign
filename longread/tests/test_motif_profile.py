@@ -183,6 +183,10 @@ def test_mojo_motif_profile_discovers_type_i_and_type_ii_motifs(tmp_path: Path) 
     denovo_ids = {m["feature_id"] for m in denovo_summary["motifs"]}
     assert "m6A:GATC:2" in denovo_ids
     assert "5mC:CCWGG:2" in denovo_ids
+    assert (
+        "m6A:AACNNNNNNGTGC:2" in denovo_ids
+        or "m6A:GCACNNNNNNGTT:3" in denovo_ids
+    ), f"Expected planted EcoKI Type I motif in {denovo_ids}"
 
     # Mojo engine must match the Python reference engine exactly.
     py_dir = tmp_path / "denovo_py"
