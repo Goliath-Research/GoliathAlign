@@ -45,4 +45,4 @@ python-platform = "linux"
 
 # Optional GPU stack. Production Giraffe does not import CuPy.
 # Optional HDF5 motif output dependency (installed in GoliathOmics/extractor envs).
-ignore-missing-imports = ["cupy", "cupy.*", "h5py", "pysam", "numpy"]
+ignore-missing-imports = ["cupy", "cupy.*", "h5py", "hdf5plugin", "pysam", "numpy"]

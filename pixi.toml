@@ -14,6 +14,9 @@ python = ">=3.14,<3.15"
 pytest = ">=9.1.1,<10"
 pyrefly = ">=1,<2"
 zstd = ">=1.5.6,<2"
+h5py = ">=3.12,<4"
+hdf5plugin = ">=5,<6"
+numpy = ">=2,<3"
 
 [tasks]
 run = "mojo -I cli -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I longread/src -I methylgrapher/src -I numeric/src cli/main.mojo"

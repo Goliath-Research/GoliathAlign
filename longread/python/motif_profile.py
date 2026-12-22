@@ -115,6 +115,10 @@ def load_site_calls(
         except ImportError:
             h5py = None
         if h5py is not None:
+            try:
+                import hdf5plugin  # type: ignore[import-not-found]  # noqa: F401
+            except ImportError:
+                pass
             with h5py.File(h5_path, "r") as fh:
                 if "methylation_data" in fh:
                     arr = fh["methylation_data"][:]
@@ -364,6 +368,27 @@ def _is_redundant(
     return False
 
 
+def _prune_subsumed_motifs(
+    selected_items: List[Tuple[str, int, int, float]],
+    results: List[Dict[str, Any]],
+) -> Tuple[List[Tuple[str, int, int, float]], List[Dict[str, Any]]]:
+    """Drop flanking extensions subsumed by a shorter core motif with more sites and comparable fraction."""
+    kept_items: List[Tuple[str, int, int, float]] = []
+    kept_results: List[Dict[str, Any]] = []
+    for item, ev in zip(selected_items, results):
+        long_m, long_pos, long_mcnt, long_frac = item
+        subsumed = any(
+            _is_submotif(short_m, short_pos, long_m, long_pos)
+            and short_mcnt > long_mcnt
+            and short_frac >= long_frac - 0.05
+            for short_m, short_pos, short_mcnt, short_frac in selected_items
+        )
+        if not subsumed:
+            kept_items.append(item)
+            kept_results.append(ev)
+    return kept_items, kept_results
+
+
 def discover_denovo_motifs(
     context: str,
     contigs: Dict[str, str],
@@ -473,6 +498,8 @@ def discover_denovo_motifs(
         ):
             selected_items.append((motif_seq, mpos, ev["n_methylated_sites"], ev["fraction_methylated_sites"]))
             results.append(ev)
+
+    selected_items, results = _prune_subsumed_motifs(selected_items, results)
 
     # Track methylated sites already explained by selected Type II/III motifs so Type I bipartite search
     # focuses on unexplained methylated sites (e.g. EcoKI AACNNNNNNGTGC).
@@ -717,6 +744,8 @@ def discover_denovo_motifs_mojo(
         ):
             selected_items.append((motif_seq, mpos, ev["n_methylated_sites"], ev["fraction_methylated_sites"]))
             results.append(ev)
+
+    selected_items, results = _prune_subsumed_motifs(selected_items, results)
 
     x_jobs = [f"X\t{s_motif}\t{s_pos}" for s_motif, s_pos, _, _ in selected_items]
     b_specs: List[Tuple[int, int, int, int, str, bool]] = []

@@ -210,3 +210,32 @@ def test_mojo_motif_profile_discovers_type_i_and_type_ii_motifs(tmp_path: Path) 
     assert py_summary["engine"] == "python_reference"
     assert denovo_summary["engine"] == "mojo_motif_profile"
     assert denovo_summary["motifs"] == py_summary["motifs"]
+
+
+def test_prune_subsumed_motifs_drops_flanking_extensions() -> None:
+    import motif_profile
+
+    selected_items = [
+        ("ACCWGG", 3, 6113, 0.9998),
+        ("CCWGG", 2, 23924, 0.9989),
+        ("GATCTA", 2, 567, 1.0),
+        ("GATCR", 2, 21920, 0.9982),
+        ("RGATC", 3, 15969, 0.9972),
+        ("GATC", 2, 37865, 0.9971),
+        # Genuine longer motif whose shorter prefix has much lower methylation fraction
+        ("CCWG", 2, 40000, 0.55),
+        ("CCWGG", 2, 23924, 0.98),
+    ]
+    results = [{"feature_id": f"{m}:{p}"} for m, p, _, _ in selected_items]
+
+    kept_items, kept_results = motif_profile._prune_subsumed_motifs(
+        selected_items[:6], results[:6]
+    )
+    assert [(m, p) for m, p, _, _ in kept_items] == [("CCWGG", 2), ("GATC", 2)]
+    assert [r["feature_id"] for r in kept_results] == ["CCWGG:2", "GATC:2"]
+
+    kept_items_2, kept_results_2 = motif_profile._prune_subsumed_motifs(
+        selected_items[6:], results[6:]
+    )
+    assert [(m, p) for m, p, _, _ in kept_items_2] == [("CCWG", 2), ("CCWGG", 2)]
+    assert [r["feature_id"] for r in kept_results_2] == ["CCWG:2", "CCWGG:2"]
