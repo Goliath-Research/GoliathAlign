@@ -1,0 +1,27 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# Python
+__pycache__/
+.venv/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Local / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# MkDocs build output (the Pages workflow publishes an artifact; this tree is not committed)
+site/
+
+# Runtime outputs
+tests/data/work_dir/*.methyl
+tests/data/work_dir/*.cpg.tsv
+tests/data/work_dir/tmp/
+_flat_image/
