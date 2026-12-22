@@ -644,7 +644,16 @@ def mojo_engine_binary(
             str(lr_src / f"{entry}.mojo"),
             "-o", str(binary),
         ]
-        subprocess.run(cmd, check=True, cwd=str(root))
+        try:
+            subprocess.run(cmd, check=True, cwd=str(root))
+        except subprocess.CalledProcessError:
+            # Minimal Linux images may omit a host C linker (gcc/clang); fall
+            # back to `mojo run` so execution stays 100% native Mojo.
+            return prefix + ["mojo", "run"] + target_args + [
+                "-I", str(gc_src),
+                "-I", str(lr_src),
+                str(lr_src / f"{entry}.mojo"),
+            ]
     return prefix + [str(binary)]
 
 
@@ -666,15 +675,17 @@ def run_mojo_longread_engine(
     k: int,
     w: int,
     target_accelerator: Optional[str] = None,
+    argv0: Optional[List[str]] = None,
 ) -> Tuple[List[AlignedRecord], Dict[str, str]]:
     """Run ``longread_mapper.mojo`` and rebuild records (MM/ML tags kept verbatim)."""
-    argv0 = (
-        mojo_engine_binary(
-            "longread_mapper", device, target_accelerator=target_accelerator
+    if argv0 is None:
+        argv0 = (
+            mojo_engine_binary(
+                "longread_mapper", device, target_accelerator=target_accelerator
+            )
+            if target_accelerator
+            else mojo_engine_binary("longread_mapper", device)
         )
-        if target_accelerator
-        else mojo_engine_binary("longread_mapper", device)
-    )
     with tempfile.TemporaryDirectory(prefix="mojo_lr_engine_") as tmp:
         tdir = Path(tmp)
         reads_tsv = tdir / "reads.tsv"
@@ -859,32 +870,44 @@ def align_reads_native(
         subprocess.run(["bash", "-lc", cmd], check=True)
 
     reads_iter = _iter_ubam_reads(in_bam) if in_bam is not None else _iter_fastq_reads(fq)  # type: ignore[arg-type]
-    reads = list(reads_iter)
-    quals_all: List[str] = [qual for _, _, qual, _ in reads]
 
     engine_name = "mojo_longread_align"
     engine_report: Dict[str, str] = {}
-    if mapper == "python":
-        engine_name = "python_reference"
-        engine_report = {"engine_backend": "python-reference"}
-        index = MinimizerIndex.build(contigs, k=k, w=w)
-        records = [align_one_read(qn, sq, ql, tg, index) for qn, sq, ql, tg in reads]
-    elif mapper == "minimap2":
+    n_total = 0
+    n_mapped = 0
+    n_mm = 0
+    n_ml = 0
+    read_lengths: List[int] = []
+    quals_all: List[str] = []
+
+    if mapper == "minimap2":
+        reads = list(reads_iter)
+        quals_all = [qual for _, _, qual, _ in reads]
         engine_name = "minimap2"
         engine_report = {"engine_backend": "minimap2"}
         records = [_unmapped_record(qn, sq, ql, tg) for qn, sq, ql, tg in reads]
+        n_total = len(records)
+        n_mapped = _count_mapped_primary(out_bam)
+        n_mm = sum(1 for r in records if r.has_mm)
+        n_ml = sum(1 for r in records if r.has_ml)
+        read_lengths = [r.read_len for r in records]
     else:
-        records, engine_report = run_mojo_longread_engine(
-            ref_path=ref_path,
-            contigs=contigs,
-            reads=reads,
-            device=device,
-            k=k,
-            w=w,
-            target_accelerator=target_accelerator,
-        )
+        batch_size = 8192
+        mojo_argv0: Optional[List[str]] = None
+        python_index: Optional[MinimizerIndex] = None
+        if mapper == "python":
+            engine_name = "python_reference"
+            engine_report = {"engine_backend": "python-reference"}
+            python_index = MinimizerIndex.build(contigs, k=k, w=w)
+        else:
+            mojo_argv0 = (
+                mojo_engine_binary(
+                    "longread_mapper", device, target_accelerator=target_accelerator
+                )
+                if target_accelerator
+                else mojo_engine_binary("longread_mapper", device)
+            )
 
-    if mapper != "minimap2":
         with tempfile.TemporaryDirectory(prefix="mojo_lr_") as tmpdir:
             sam_path = Path(tmpdir) / f"{sample_id}.sam"
             with sam_path.open("w", encoding="utf-8", newline="\n") as fout:
@@ -892,36 +915,67 @@ def align_reads_native(
                 for cname, cseq in contigs:
                     fout.write(f"@SQ\tSN:{cname}\tLN:{len(cseq)}\n")
                 fout.write(f"@PG\tID:GoliathAlign\tPN:MojoLongReadAlign\tVN:0.1.0\n")
-                for rec in records:
-                    cols = [
-                        rec.qname,
-                        str(rec.flag),
-                        rec.rname,
-                        str(rec.pos_1based),
-                        str(rec.mapq),
-                        rec.cigar,
-                        "*",
-                        "0",
-                        "0",
-                        rec.seq,
-                        rec.qual,
-                    ] + rec.tags
-                    fout.write("\t".join(cols) + "\n")
+
+                batch: List[Tuple[str, str, str, List[str]]] = []
+
+                def _flush(items: List[Tuple[str, str, str, List[str]]]) -> None:
+                    nonlocal engine_report, n_total, n_mapped, n_mm, n_ml
+                    if not items:
+                        return
+                    if python_index is not None:
+                        recs = [align_one_read(qn, sq, ql, tg, python_index) for qn, sq, ql, tg in items]
+                    else:
+                        recs, engine_report = run_mojo_longread_engine(
+                            ref_path=ref_path,
+                            contigs=contigs,
+                            reads=items,
+                            device=device,
+                            k=k,
+                            w=w,
+                            target_accelerator=target_accelerator,
+                            argv0=mojo_argv0,
+                        )
+                    for rec in recs:
+                        cols = [
+                            rec.qname,
+                            str(rec.flag),
+                            rec.rname,
+                            str(rec.pos_1based),
+                            str(rec.mapq),
+                            rec.cigar,
+                            "*",
+                            "0",
+                            "0",
+                            rec.seq,
+                            rec.qual,
+                        ] + rec.tags
+                        fout.write("\t".join(cols) + "\n")
+                        n_total += 1
+                        if rec.is_mapped:
+                            n_mapped += 1
+                        if rec.has_mm:
+                            n_mm += 1
+                        if rec.has_ml:
+                            n_ml += 1
+                        read_lengths.append(rec.read_len)
+                    if len(quals_all) < 10000:
+                        for _, _, ql, _ in items:
+                            if len(quals_all) >= 10000:
+                                break
+                            quals_all.append(ql)
+
+                for read in reads_iter:
+                    batch.append(read)
+                    if len(batch) >= batch_size:
+                        _flush(batch)
+                        batch.clear()
+                _flush(batch)
 
             subprocess.run(
                 ["samtools", "sort", "-@", str(max(1, threads)), "-o", str(out_bam), str(sam_path)],
                 check=True,
             )
             subprocess.run(["samtools", "index", str(out_bam)], check=True)
-
-    n_total = len(records)
-    if mapper == "minimap2":
-        n_mapped = _count_mapped_primary(out_bam)
-    else:
-        n_mapped = sum(1 for r in records if r.is_mapped)
-    n_mm = sum(1 for r in records if r.has_mm)
-    n_ml = sum(1 for r in records if r.has_ml)
-    read_lengths = [r.read_len for r in records]
     metrics: Dict[str, object] = {
         "tool": "GoliathAlign",
         "action": "sample.goliath_longread_align",
