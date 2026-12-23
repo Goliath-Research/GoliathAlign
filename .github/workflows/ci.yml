@@ -53,6 +53,7 @@ jobs:
           pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/centroid_kernels.mojo
           pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/math_kernels.mojo
           pixi run mojo run -I gpu-common/src -I numeric/src numeric/tests/test_numeric_mojo.mojo
+          pixi run mojo run -I pod5/src pod5/tests/test_pod5_mojo.mojo
 
       - name: Mojo long-read engine compile + smoke (CPU, CUDA and ROCm/HIP targets)
         run: |
@@ -83,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
-          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python:$PWD/longread/python:$PWD/numeric/python${PYTHONPATH:+:$PYTHONPATH}"
+          export PYTHONPATH="$PWD/methylgrapher:$PWD/giraffe/scripts:$PWD/giraffe/python:$PWD/fq2bam-meth/python:$PWD/gpu-common/python:$PWD/longread/python:$PWD/numeric/python:$PWD/pod5/python${PYTHONPATH:+:$PYTHONPATH}"
           pixi run python -m pytest \
             gpu-common/tests \
             fq2bam-meth/tests/test_fq2bam_meth.py \
@@ -94,6 +95,7 @@ jobs:
             giraffe/tests/test_giraffe_gaf_parity.py \
             longread/tests \
             numeric/tests \
+            pod5/tests \
             -q --tb=line
 
       - name: Stage flat image tree
