@@ -7,7 +7,7 @@
 # Usage:
 #   scripts/benchmark_clara_fq2bam_meth.sh [R1] [R2] [REF] [DEVICE]
 #
-# Outputs JSON summary under OUT_DIR (default /tmp/clara_fq2bam_bench).
+# Outputs JSON summary under OUT_DIR (default: a fresh private mktemp dir).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -19,10 +19,15 @@ R1="${1:-$FIX/R1.fastq}"
 R2="${2:-$FIX/R2.fastq}"
 REF="${3:-$FIX/ref.fa}"
 DEVICE="${4:-auto}"
-OUT_DIR="${OUT_DIR:-/tmp/clara_fq2bam_bench}"
 K="${METHYLGRAPHER_LINEAR_K:-8}"
 THREADS="${THREADS:-8}"
-mkdir -p "$OUT_DIR"
+# A fixed name under the shared temp dir can be pre-created by another user
+# and filled with symlinks, so the default is a fresh private mktemp dir.
+if [[ -n "${OUT_DIR:-}" ]]; then
+  mkdir -p "$OUT_DIR"
+else
+  OUT_DIR="$(mktemp -d -t clara_fq2bam_bench.XXXXXXXX)"
+fi
 
 SUMMARY="$OUT_DIR/summary.json"
 : >"$OUT_DIR/clara.time.txt"
