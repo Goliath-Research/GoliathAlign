@@ -691,6 +691,134 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
+def parse_bam_record_dup_fields(rec: bytes) -> tuple[int, int, int, int, int, int]:
+    """``(tid, pos0, flag, soft_l, soft_r, qlen)`` from one uncompressed BAM record.
+
+    Layout matches ``linear_gpu_fm._pack_bam_aln`` / ``BamWriter.write_batch``.
+    """
+    if len(rec) < 32:
+        raise ValueError("truncated BAM record")
+    tid, pos0 = struct.unpack_from("<ii", rec, 4)
+    bin_mq_lname = struct.unpack_from("<I", rec, 12)[0]
+    l_qname = bin_mq_lname & 0xFF
+    flag_n_cigar = struct.unpack_from("<I", rec, 16)[0]
+    flag = int(flag_n_cigar >> 16)
+    n_cigar = int(flag_n_cigar & 0xFFFF)
+    qlen = struct.unpack_from("<i", rec, 20)[0]
+    if qlen < 0:
+        qlen = 0
+    soft_l = 0
+    soft_r = 0
+    off = 32 + l_qname
+    for _ in range(n_cigar):
+        if off + 4 > len(rec):
+            break
+        op = struct.unpack_from("<I", rec, off)[0]
+        off += 4
+        oplen = op >> 4
+        op_type = op & 0xF
+        if op_type == 4:  # S (soft clip)
+            if soft_l == 0:
+                soft_l = oplen
+            else:
+                soft_r = oplen
+        elif op_type == 0:  # M
+            pass
+        elif op_type == 7:  # =
+            pass
+        elif op_type == 8:  # X
+            pass
+    return tid, pos0, flag, soft_l, soft_r, qlen
+
+
+def sync_dup_keys_from_arena(
+    arena: BamArena,
+    n: int,
+    global_base: int,
+    rec_addr: int,
+    len_addr: int,
+    dhi_addr: int,
+    dlo_addr: int,
+    *,
+    paired: bool = True,
+) -> int:
+    """Overwrite sidecar dup keys from packed BAM (Picard pair keys per mate).
+
+    FM emit fills ``dhi``/``dlo`` in the same pass as the arena BAM. On some GPU
+    runs the sidecars have been observed to behave like per-read ``(e, 0)``
+    fragment keys, which lets markdup flag only one mate of a pair. Refreshing
+    from the packed records immediately before GPU markdup forces Picard-style
+    pair keys on both mates of each mapped pair.
+
+    Returns the number of PE records (2× pairs) updated.
+    """
+    n = int(n)
+    if n <= 0:
+        return 0
+    global_base = int(global_base)
+    rec = (ctypes.c_uint64 * n).from_address(int(rec_addr))
+    rlen = (ctypes.c_uint32 * n).from_address(int(len_addr))
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    n_chunks = int(arena.n_chunks())
+    chunk_addrs = [int(arena.chunk_addr(cid)) for cid in range(n_chunks)]
+
+    def record_bytes(orig: int) -> bytes:
+        packed = int(rec[orig])
+        cid = packed >> 32
+        loc = packed & 0xFFFFFFFF
+        ln = int(rlen[orig])
+        return ctypes.string_at(chunk_addrs[cid] + loc, ln)
+
+    updated = 0
+    i = 0
+    while i < n:
+        if paired and i + 1 < n:
+            t1, p1, f1, sl1, sr1, q1 = parse_bam_record_dup_fields(record_bytes(i))
+            t2, p2, f2, sl2, sr2, q2 = parse_bam_record_dup_fields(record_bytes(i + 1))
+            gi = global_base + i
+            (khi1, klo1), (khi2, klo2) = pe_dup_keys_per_mate(
+                t1,
+                p1,
+                f1,
+                sl1,
+                sr1,
+                q1,
+                t2,
+                p2,
+                f2,
+                sl2,
+                sr2,
+                q2,
+                gi,
+                gi + 1,
+                global_base=0,
+            )
+            dhi[i] = khi1
+            dlo[i] = klo1
+            dhi[i + 1] = khi2
+            dlo[i + 1] = klo2
+            i += 2
+            updated += 2
+        else:
+            t1, p1, f1, sl1, sr1, q1 = parse_bam_record_dup_fields(record_bytes(i))
+            gi = global_base + i
+            if t1 < 0:
+                dhi[i] = _DUP_SENTINEL
+                dlo[i] = gi & ((1 << 64) - 1)
+            else:
+                e1 = pack_dup_end(
+                    t1,
+                    unclipped_5prime_0based(f1, p1, sl1, sr1, q1),
+                    (f1 >> 4) & 1,
+                )
+                dhi[i] = e1
+                dlo[i] = 0
+            i += 1
+            updated += 1
+    return updated
+
+
 def markdup_from_addrs(
     n: int,
     dhi_addr: int,
