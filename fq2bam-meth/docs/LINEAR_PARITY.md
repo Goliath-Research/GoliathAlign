@@ -134,5 +134,6 @@ wall-clock. Default Align is **`fm`**. Speed work lives in
 
 ## Latest recorded run
 
+- **2026-12-26 (NVIDIA A100 80 GB, full `parabricks_sample`):** [`PARITY_REPORT_NVIDIA_A100_2026_12.md`](PARITY_REPORT_NVIDIA_A100_2026_12.md) — alignment **PASS** (`52,887,182` mapped of `53,317,838`, `|Δ| = 0.004926`, primary-contig Spearman `0.999231`). Duplicate marking remains an **open issue**: full-sample Mojo marks `20,281,522` duplicates versus Clara about `11.25` million. The runtime mechanism behind the strand-split marking is not identified.
 - **2026-12-19 (AMD Radeon 890M `gfx1150`, Mojo `1.4`, full 24-chr GRCh38 `primary24_200k`):** [`PARITY_REPORT_AMD_GFX1150_2026_12.md`](PARITY_REPORT_AMD_GFX1150_2026_12.md) — **PASS** (`99.14%` vs `99.67%`, `|Δ| = 0.00533`, `idxstats_spearman = 1.000`, `map_wall_s = 20.48 s` vs `31.21 s` 24-thread BWA-MEM).
 
