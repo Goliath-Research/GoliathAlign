@@ -560,210 +560,7 @@ def _fm_mapq_from_hits(best_nm: Int, second_nm: Int, n_at_best: Int) -> Int:
 
 
 def _fm_pe_max_insert() raises -> Int:
-    return _env_int("METHYLGRAPHER_FM_MAX_INSERT", 500)
-
-
-struct _FmRescueHit(Copyable, Movable):
-    var ok: Bool
-    var pos0: Int
-    var flag: Int
-    var sl: Int
-    var sr: Int
-    var nm: Int
-
-    def __init__(out self, ok: Bool = False):
-        self.ok = ok
-        self.pos0 = 0
-        self.flag = 0
-        self.sl = 0
-        self.sr = 0
-        self.nm = 9999
-
-
-def _fm_gapless_rescue_hit(
-    index: FmIndex,
-    crid: Int,
-    mate_pos: Int,
-    mate_rev: Bool,
-    codes_base: Int,
-    q_base: Int,
-    qlen: Int,
-    window: Int,
-    max_diff: Int,
-) raises -> _FmRescueHit:
-    if crid < 0 or qlen < 24:
-        return _FmRescueHit(False)
-    var coff = index.contig_offset(crid)
-    var clen = index.contig_length(crid)
-    var win = window
-    if win < 32:
-        win = 32
-    if win > 1024:
-        win = 1024
-    var lo = mate_pos - win
-    if lo < 0:
-        lo = 0
-    var hi = mate_pos + win
-    if hi > clen - 24:
-        hi = clen - 24
-    if hi <= lo:
-        return _FmRescueHit(False)
-    var budget = max_diff
-    if budget < 2:
-        budget = 2
-    if budget > qlen // 2:
-        budget = qlen // 2
-    var codes = _u8_at(codes_base)
-    var best_nm = 9999
-    var best_pos = 0
-    var best_flag = 0
-    var pass_s = 0
-    while pass_s < 2:
-        var is_rev = 0
-        if pass_s == 0:
-            if mate_rev:
-                is_rev = 0
-            else:
-                is_rev = 1
-        else:
-            if mate_rev:
-                is_rev = 1
-            else:
-                is_rev = 0
-        var local = lo
-        while local <= hi:
-            var nm = 0
-            var j = 0
-            while j < qlen:
-                var rb = index.pac_base(coff + local + j)
-                var qc = Int(codes[unsafe_offset=q_base + j])
-                if is_rev != 0:
-                    var qr = Int(codes[unsafe_offset=q_base + (qlen - 1 - j)])
-                    if qr <= 3:
-                        qc = 3 - qr
-                    else:
-                        qc = 4
-                if rb > 3 or qc > 3 or rb != qc:
-                    nm += 1
-                j += 1
-            if nm <= budget and nm < best_nm:
-                best_nm = nm
-                best_pos = local
-                best_flag = is_rev * 16
-                if best_nm == 0:
-                    break
-            local += 1
-        if best_nm == 0:
-            break
-        pass_s += 1
-    if best_nm > budget:
-        return _FmRescueHit(False)
-    var out = _FmRescueHit(True)
-    out.pos0 = best_pos
-    out.flag = best_flag
-    out.sl = 0
-    out.sr = 0
-    out.nm = best_nm
-    return out^
-
-
-def _fm_repair_pe_on_host(
-    index: FmIndex,
-    n_pairs: Int,
-    max_len: Int,
-    rid_addr: Int,
-    pos_addr: Int,
-    mapq_addr: Int,
-    flag_addr: Int,
-    sl_addr: Int,
-    sr_addr: Int,
-    nm_addr: Int,
-    lens_addr: Int,
-    codes_addr: Int,
-    rescue_win: Int,
-    max_diff: Int,
-) raises:
-    if n_pairs <= 0:
-        return
-    var host_rid = _i32_at(rid_addr)
-    var host_pos = _u32_at(pos_addr)
-    var host_mapq = _u32_at(mapq_addr)
-    var host_flag = _i32_at(flag_addr)
-    var host_sl = _u32_at(sl_addr)
-    var host_sr = _u32_at(sr_addr)
-    var host_nm = _u32_at(nm_addr)
-    var host_lens = _u32_at(lens_addr)
-    var max_is = _fm_pe_max_insert()
-    var pi = 0
-    while pi < n_pairs:
-        var i1 = pi
-        var i2 = pi + n_pairs
-        var rid1 = Int(host_rid[unsafe_offset=i1])
-        var rid2 = Int(host_rid[unsafe_offset=i2])
-        var m1 = rid1 >= 0
-        var m2 = rid2 >= 0
-        var qlen1 = Int(host_lens[unsafe_offset=i1])
-        var qlen2 = Int(host_lens[unsafe_offset=i2])
-        var tid1 = rid1
-        var tid2 = rid2
-        var need_repair = False
-        if m1 and m2:
-            if not fm_is_proper_fr_pair(
-                tid1,
-                Int(host_pos[unsafe_offset=i1]),
-                Int(host_flag[unsafe_offset=i1]),
-                Int(host_sl[unsafe_offset=i1]),
-                Int(host_sr[unsafe_offset=i1]),
-                qlen1,
-                tid2,
-                Int(host_pos[unsafe_offset=i2]),
-                Int(host_flag[unsafe_offset=i2]),
-                Int(host_sl[unsafe_offset=i2]),
-                Int(host_sr[unsafe_offset=i2]),
-                qlen2,
-                max_is,
-            ):
-                need_repair = True
-        elif m1 != m2:
-            need_repair = True
-        if need_repair and rescue_win > 0:
-            var src = i1
-            var dst = i2
-            if m1 and m2:
-                var nm1 = Int(host_nm[unsafe_offset=i1])
-                var nm2 = Int(host_nm[unsafe_offset=i2])
-                if nm2 > nm1 or (nm2 == nm1 and rid1 != rid2):
-                    src = i2
-                    dst = i1
-            elif m2:
-                src = i2
-                dst = i1
-            var crid = Int(host_rid[unsafe_offset=src])
-            if crid >= 0:
-                var mate_rev = (Int(host_flag[unsafe_offset=src]) & 16) != 0
-                var q_off = dst * max_len
-                var hit = _fm_gapless_rescue_hit(
-                    index,
-                    crid,
-                    Int(host_pos[unsafe_offset=src]),
-                    mate_rev,
-                    codes_addr,
-                    q_off,
-                    Int(host_lens[unsafe_offset=dst]),
-                    rescue_win,
-                    max_diff,
-                )
-                if hit.ok:
-                    host_rid[unsafe_offset=dst] = Int32(crid)
-                    host_pos[unsafe_offset=dst] = UInt32(hit.pos0)
-                    host_flag[unsafe_offset=dst] = Int32(hit.flag)
-                    host_sl[unsafe_offset=dst] = UInt32(hit.sl)
-                    host_sr[unsafe_offset=dst] = UInt32(hit.sr)
-                    host_nm[unsafe_offset=dst] = UInt32(hit.nm)
-                    host_mapq[unsafe_offset=dst] = UInt32(
-                        _fm_mapq_from_hits(hit.nm, 9999, 1)
-                    )
-        pi += 1
+    return _env_int("METHYLGRAPHER_FM_MAX_INSERT", 1000)
 
 
 def _coord_key(tid: Int, pos0: Int, orig: Int) -> UInt64:
@@ -2297,6 +2094,93 @@ def map_fastq_fm_gpu(
                 out_sr[unsafe_offset=rid] = UInt32(best_sr)
                 out_nm[unsafe_offset=rid] = UInt32(best_nm)
 
+        @inline(.always)
+        def _fm_mspan_gpu(qlen: Int64, sl: Int64, sr: Int64) -> Int64:
+            var slv = sl
+            var srv = sr
+            if slv < 0:
+                slv = 0
+            if srv < 0:
+                srv = 0
+            if slv + srv >= qlen:
+                return qlen
+            return qlen - slv - srv
+
+        @inline(.always)
+        def _fm_isize_gpu(
+            pos1: Int64,
+            qlen1: Int64,
+            sl1: Int64,
+            sr1: Int64,
+            pos2: Int64,
+            qlen2: Int64,
+            sl2: Int64,
+            sr2: Int64,
+        ) -> Int64:
+            if pos1 <= pos2:
+                return pos2 + _fm_mspan_gpu(qlen2, sl2, sr2) - pos1
+            return pos1 + _fm_mspan_gpu(qlen1, sl1, sr1) - pos2
+
+        @inline(.always)
+        def _fm_proper_fr_vals_gpu(
+            rid1: Int64,
+            pos1: Int64,
+            fl1: Int64,
+            sl1: Int64,
+            sr1: Int64,
+            qlen1: Int64,
+            rid2: Int64,
+            pos2: Int64,
+            fl2: Int64,
+            sl2: Int64,
+            sr2: Int64,
+            qlen2: Int64,
+            max_insert: Int64,
+        ) -> Bool:
+            if rid1 < 0 or rid2 < 0 or rid1 != rid2:
+                return False
+            if (fl1 & 4) != 0 or (fl2 & 4) != 0:
+                return False
+            var rev1 = (fl1 & 16) != 0
+            var rev2 = (fl2 & 16) != 0
+            var orient_ok = False
+            if (not rev1) and rev2 and pos1 <= pos2:
+                orient_ok = True
+            elif rev1 and (not rev2) and pos2 <= pos1:
+                orient_ok = True
+            if not orient_ok:
+                return False
+            var isz = _fm_isize_gpu(pos1, qlen1, sl1, sr1, pos2, qlen2, sl2, sr2)
+            return isz >= 0 and isz <= max_insert
+
+        @inline(.always)
+        def _fm_proper_fr_idx_gpu(
+            i1: Int64,
+            i2: Int64,
+            max_insert: Int64,
+            out_rid: Pointer[Int32, MutAnyOrigin],
+            out_pos: Pointer[UInt32, MutAnyOrigin],
+            out_flag: Pointer[Int32, MutAnyOrigin],
+            out_sl: Pointer[UInt32, MutAnyOrigin],
+            out_sr: Pointer[UInt32, MutAnyOrigin],
+            read_lens: Pointer[UInt32, MutAnyOrigin],
+        ) -> Bool:
+            return _fm_proper_fr_vals_gpu(
+                Int64(out_rid[unsafe_offset=i1]),
+                Int64(out_pos[unsafe_offset=i1]),
+                Int64(out_flag[unsafe_offset=i1]),
+                Int64(out_sl[unsafe_offset=i1]),
+                Int64(out_sr[unsafe_offset=i1]),
+                Int64(read_lens[unsafe_offset=i1]),
+                Int64(out_rid[unsafe_offset=i2]),
+                Int64(out_pos[unsafe_offset=i2]),
+                Int64(out_flag[unsafe_offset=i2]),
+                Int64(out_sl[unsafe_offset=i2]),
+                Int64(out_sr[unsafe_offset=i2]),
+                Int64(read_lens[unsafe_offset=i2]),
+                max_insert,
+            )
+
         def fm_mate_rescue_kernel(
             pac: Pointer[UInt8, MutAnyOrigin],
             contig_off: Pointer[UInt64, MutAnyOrigin],
@@ -2310,6 +2194,7 @@ def map_fastq_fm_gpu(
             window: Int64,
             max_diff: Int64,
             max_soft: Int64,
+            max_insert: Int64,
             out_rid: Pointer[Int32, MutAnyOrigin],
             out_pos: Pointer[UInt32, MutAnyOrigin],
             out_mapq: Pointer[UInt32, MutAnyOrigin],
@@ -2318,8 +2203,7 @@ def map_fastq_fm_gpu(
             out_sr: Pointer[UInt32, MutAnyOrigin],
             out_nm: Pointer[UInt32, MutAnyOrigin],
         ):
-            # If exactly one mate mapped, gapless-scan ±window on that contig
-            # (prefer opposite strand). 1bp deletion only at the best locus.
+            # Unmapped mate rescue + discordant/improper remaps of the worse hit.
             var pi = Int64(block_idx.x * block_dim.x + thread_idx.x)
             if pi >= n_pairs:
                 return
@@ -2327,13 +2211,40 @@ def map_fastq_fm_gpu(
             var i2 = pi + n_pairs
             var m1 = Int64(out_rid[unsafe_offset=i1]) >= 0
             var m2 = Int64(out_rid[unsafe_offset=i2]) >= 0
-            if m1 == m2:
+            if not m1 and not m2:
                 return
+            var discordant = False
             var src = i1
             var dst = i2
-            if m2:
+            if m1 and m2:
+                if _fm_proper_fr_idx_gpu(
+                    i1,
+                    i2,
+                    max_insert,
+                    out_rid,
+                    out_pos,
+                    out_flag,
+                    out_sl,
+                    out_sr,
+                    read_lens,
+                ):
+                    return
+                discordant = True
+                var nm1 = Int64(out_nm[unsafe_offset=i1])
+                var nm2 = Int64(out_nm[unsafe_offset=i2])
+                if nm1 <= nm2:
+                    src = i1
+                    dst = i2
+                else:
+                    src = i2
+                    dst = i1
+            elif m1:
+                src = i1
+                dst = i2
+            else:
                 src = i2
                 dst = i1
+            var old_dst_nm = Int64(out_nm[unsafe_offset=dst])
             var crid = Int64(out_rid[unsafe_offset=src])
             if crid < 0 or crid >= n_contigs:
                 return
@@ -2500,6 +2411,25 @@ def map_fastq_fm_gpu(
                             best_sr = 0
                     ci += 1
             if best_nm <= budget:
+                if discordant:
+                    if best_nm > old_dst_nm:
+                        return
+                    if not _fm_proper_fr_vals_gpu(
+                        crid,
+                        Int64(out_pos[unsafe_offset=src]),
+                        Int64(out_flag[unsafe_offset=src]),
+                        Int64(out_sl[unsafe_offset=src]),
+                        Int64(out_sr[unsafe_offset=src]),
+                        Int64(read_lens[unsafe_offset=src]),
+                        crid,
+                        best_pos,
+                        best_flag,
+                        best_sl,
+                        best_sr,
+                        qlen,
+                        max_insert,
+                    ):
+                        return
                 var mq: UInt32 = 20
                 if best_nm == 0:
                     mq = 60
@@ -2583,6 +2513,7 @@ def map_fastq_fm_gpu(
         var max_soft = _env_int("METHYLGRAPHER_FM_MAX_SOFT", 20)
         var max_adj = _env_int("METHYLGRAPHER_FM_ADJ", 8)
         var rescue_win = _env_int("METHYLGRAPHER_FM_RESCUE_WIN", 512)
+        var fm_max_insert = _fm_pe_max_insert()
         var paired = fq2.byte_length() > 0
         var emit_bam = _path_is_bam(out_sam)
         var emit_kind = String("sam")
@@ -2792,7 +2723,6 @@ def map_fastq_fm_gpu(
         var t_fastq = time_mod.perf_counter() * 0
         comptime BLOCK = 256
         def _fm_fire_batch(
-            index: FmIndex,
             ctx: DeviceContext,
             st: DeviceStream,
             mut host_bases: HostBuffer[DType.uint8],
@@ -2841,6 +2771,7 @@ def map_fastq_fm_gpu(
             max_soft: Int,
             max_adj: Int,
             rescue_win: Int,
+            max_insert: Int,
             paired: Bool,
         ) raises:
             ctx.enqueue_copy(src_buf=host_bases, dst_buf=dev_bases)
@@ -2907,6 +2838,7 @@ def map_fastq_fm_gpu(
                     Int64(rescue_win),
                     Int64(max_diff),
                     Int64(max_soft),
+                    Int64(max_insert),
                     dev_rid.unsafe_ptr(),
                     dev_pos.unsafe_ptr(),
                     dev_mapq.unsafe_ptr(),
@@ -2924,25 +2856,6 @@ def map_fastq_fm_gpu(
             ctx.enqueue_copy(src_buf=dev_sl, dst_buf=host_sl)
             ctx.enqueue_copy(src_buf=dev_sr, dst_buf=host_sr)
             ctx.enqueue_copy(src_buf=dev_nm, dst_buf=host_nm)
-            ctx.enqueue_copy(src_buf=dev_codes, dst_buf=host_bases)
-            ctx.synchronize()
-            if paired and rescue_win > 0:
-                _fm_repair_pe_on_host(
-                    index,
-                    n_seq // 2,
-                    max_len,
-                    Int(host_rid.unsafe_ptr()),
-                    Int(host_pos.unsafe_ptr()),
-                    Int(host_mapq.unsafe_ptr()),
-                    Int(host_flag.unsafe_ptr()),
-                    Int(host_sl.unsafe_ptr()),
-                    Int(host_sr.unsafe_ptr()),
-                    Int(host_nm.unsafe_ptr()),
-                    Int(host_lens.unsafe_ptr()),
-                    Int(host_bases.unsafe_ptr()),
-                    rescue_win,
-                    max_diff,
-                )
             st.record_event(ev)
 
 
@@ -3044,7 +2957,6 @@ def map_fastq_fm_gpu(
             if do_fire:
                 if fire_g == 0:
                     _fm_fire_batch(
-                        index,
                         ctx,
                         gpu_st,
                         host_bases,
@@ -3093,11 +3005,11 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
                 else:
                     _fm_fire_batch(
-                        index,
                         ctx,
                         gpu_st,
                         host_bases1,
@@ -3146,6 +3058,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
             do_fire = False
@@ -3427,7 +3340,6 @@ def map_fastq_fm_gpu(
             if do_fire:
                 if fire_g == 0:
                     _fm_fire_batch(
-                        index,
                         ctx,
                         gpu_st,
                         host_bases,
@@ -3476,11 +3388,11 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
                 else:
                     _fm_fire_batch(
-                        index,
                         ctx,
                         gpu_st,
                         host_bases1,
@@ -3529,6 +3441,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
 
