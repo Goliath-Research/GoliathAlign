@@ -626,3 +626,47 @@ def test_sync_dup_keys_from_arena_pair_keys(tmp_path: Path):
     assert (hi[0], lo[0]) == exp
     assert (hi[1], lo[1]) == exp
     _ = (rec, ln)
+
+
+def test_parse_bam_record_soft_clip_trailing_only_reverse():
+    """Trailing soft clip is right-only; reverse strand must not assign it to soft_l."""
+    from bam_emit import parse_bam_record_dup_fields
+
+    rec = _pack_minimal_bam_rec(0, 1000, flag=16 | 147, qlen=15, sl=0, sr=5)
+    tid, pos0, flag, soft_l, soft_r, qlen = parse_bam_record_dup_fields(rec)
+    assert tid == 0 and pos0 == 1000 and flag == (16 | 147)
+    assert soft_l == 0
+    assert soft_r == 5
+    assert qlen == 15
+
+
+def test_parse_bam_record_soft_clip_leading_only():
+    """Leading soft clip is left-only."""
+    from bam_emit import parse_bam_record_dup_fields
+
+    rec = _pack_minimal_bam_rec(0, 500, 99, qlen=15, sl=5, sr=0)
+    _tid, _pos0, _flag, soft_l, soft_r, qlen = parse_bam_record_dup_fields(rec)
+    assert soft_l == 5
+    assert soft_r == 0
+    assert qlen == 15
+
+
+def test_sync_dup_keys_logs_sidecar_mismatch_count(tmp_path: Path, capsys):
+    from bam_emit import sync_dup_keys_from_arena
+
+    r1a = _pack_minimal_bam_rec(0, 100, 99)
+    r2a = _pack_minimal_bam_rec(0, 150, 147)
+    blob = r1a + r2a
+    arena = BamArena(spill_dir=tmp_path / "arena2")
+    buf = ctypes.create_string_buffer(blob)
+    arena.append_raw(ctypes.addressof(buf), len(blob))
+    n = 2
+    rec, ra = _u64([0, len(r1a)])
+    ln, la = _u32([len(r1a), len(r2a)])
+    hi, hia = _u64([999, 998])
+    lo, loa = _u64([1, 2])
+    sync_dup_keys_from_arena(arena, n, 0, ra, la, hia, loa, paired=True)
+    out = capsys.readouterr().out
+    assert "sidecar_mismatch=2 n=2" in out
+    assert hi[0] != 999
+    _ = (rec, ln)

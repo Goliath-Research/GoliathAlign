@@ -707,27 +707,25 @@ def parse_bam_record_dup_fields(rec: bytes) -> tuple[int, int, int, int, int, in
     qlen = struct.unpack_from("<i", rec, 20)[0]
     if qlen < 0:
         qlen = 0
-    soft_l = 0
-    soft_r = 0
-    off = 32 + l_qname
+    ops: list[tuple[int, int]] = []
+    off = 36 + l_qname
     for _ in range(n_cigar):
         if off + 4 > len(rec):
             break
         op = struct.unpack_from("<I", rec, off)[0]
         off += 4
-        oplen = op >> 4
-        op_type = op & 0xF
-        if op_type == 4:  # S (soft clip)
-            if soft_l == 0:
-                soft_l = oplen
-            else:
-                soft_r = oplen
-        elif op_type == 0:  # M
-            pass
-        elif op_type == 7:  # =
-            pass
-        elif op_type == 8:  # X
-            pass
+        ops.append((op >> 4, op & 0xF))
+    soft_l = 0
+    oi = 0
+    while oi < len(ops) and ops[oi][1] == 4:
+        soft_l += ops[oi][0]
+        oi += 1
+    first_non_leading = oi
+    soft_r = 0
+    oj = len(ops) - 1
+    while oj >= first_non_leading and ops[oj][1] == 4:
+        soft_r += ops[oj][0]
+        oj -= 1
     return tid, pos0, flag, soft_l, soft_r, qlen
 
 
@@ -744,13 +742,11 @@ def sync_dup_keys_from_arena(
 ) -> int:
     """Overwrite sidecar dup keys from packed BAM (Picard pair keys per mate).
 
-    FM emit fills ``dhi``/``dlo`` in the same pass as the arena BAM. On some GPU
-    runs the sidecars have been observed to behave like per-read ``(e, 0)``
-    fragment keys, which lets markdup flag only one mate of a pair. Refreshing
-    from the packed records immediately before GPU markdup forces Picard-style
-    pair keys on both mates of each mapped pair.
+    FM emit should write the same keys as ``pe_dup_keys_per_mate`` on the packed
+    BAM. This pass recomputes keys from arena records immediately before GPU
+    markdup, counts sidecar mismatches, prints one summary line, then overwrites.
 
-    Returns the number of PE records (2× pairs) updated.
+    Returns the number of records whose ``(dhi, dlo)`` were written.
     """
     n = int(n)
     if n <= 0:
@@ -770,6 +766,7 @@ def sync_dup_keys_from_arena(
         ln = int(rlen[orig])
         return ctypes.string_at(chunk_addrs[cid] + loc, ln)
 
+    mismatch = 0
     updated = 0
     i = 0
     while i < n:
@@ -794,6 +791,10 @@ def sync_dup_keys_from_arena(
                 gi + 1,
                 global_base=0,
             )
+            if int(dhi[i]) != int(khi1) or int(dlo[i]) != int(klo1):
+                mismatch += 1
+            if int(dhi[i + 1]) != int(khi2) or int(dlo[i + 1]) != int(klo2):
+                mismatch += 1
             dhi[i] = khi1
             dlo[i] = klo1
             dhi[i + 1] = khi2
@@ -804,18 +805,25 @@ def sync_dup_keys_from_arena(
             t1, p1, f1, sl1, sr1, q1 = parse_bam_record_dup_fields(record_bytes(i))
             gi = global_base + i
             if t1 < 0:
-                dhi[i] = _DUP_SENTINEL
-                dlo[i] = gi & ((1 << 64) - 1)
+                nkhi = _DUP_SENTINEL
+                nklo = gi & ((1 << 64) - 1)
             else:
-                e1 = pack_dup_end(
+                nkhi = pack_dup_end(
                     t1,
                     unclipped_5prime_0based(f1, p1, sl1, sr1, q1),
                     (f1 >> 4) & 1,
                 )
-                dhi[i] = e1
-                dlo[i] = 0
+                nklo = 0
+            if int(dhi[i]) != int(nkhi) or int(dlo[i]) != int(nklo):
+                mismatch += 1
+            dhi[i] = nkhi
+            dlo[i] = nklo
             i += 1
             updated += 1
+    print(
+        f"MojoLinear GPU-fm dup_key_sync sidecar_mismatch={mismatch} n={n}",
+        flush=True,
+    )
     return updated
 
 
