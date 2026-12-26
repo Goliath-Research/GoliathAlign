@@ -284,6 +284,43 @@ def write_parabricks_shaped_metrics(
     out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def write_picard_deduplicate_metrics(
+    *,
+    sample_id: str,
+    out_path: Path,
+    flagstat: Dict[str, int],
+    library: Optional[str] = None,
+) -> None:
+    """Picard ``DeduplicationMetrics`` text for GoliathOmics ``methyl_qc``."""
+    lib = library or sample_id
+    total = int(flagstat.get("total") or 0)
+    paired_seq = int(flagstat.get("paired") or 0)
+    pairs_examined = paired_seq // 2
+    mapped = int(flagstat.get("mapped") or 0)
+    duplicates = int(flagstat.get("duplicates") or 0)
+    unmapped_estimate = max(0, total - mapped)
+    pair_dups = duplicates // 2 if paired_seq else 0
+    unpaired_dups = duplicates - (pair_dups * 2)
+    pct_dup = (duplicates / total) if total else 0.0
+    est_lib = 0
+    if pct_dup > 0 and pct_dup < 1 and pairs_examined > 0:
+        est_lib = int(max(0, (pairs_examined - pair_dups) / (1.0 - pct_dup)))
+
+    header = (
+        "## METRICS CLASS\tpicard.sam.DuplicationMetrics\n"
+        "LIBRARY\tUNPAIRED_READS_EXAMINED\tREAD_PAIRS_EXAMINED\t"
+        "SECONDARY_OR_SUPPLEMENTARY_RDS\tUNMAPPED_READS\tUNPAIRED_READ_DUPLICATES\t"
+        "READ_PAIR_DUPLICATES\tREAD_PAIR_OPTICAL_DUPLICATES\tPERCENT_DUPLICATION\t"
+        "ESTIMATED_LIBRARY_SIZE\n"
+    )
+    row = (
+        f"{lib}\t0\t{pairs_examined}\t0\t{unmapped_estimate}\t{unpaired_dups}\t"
+        f"{pair_dups}\t0\t{pct_dup:.6f}\t{est_lib}\n"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(header + row, encoding="utf-8")
+
+
 def _repo_root() -> Path:
     # fq2bam-meth/python/fq2bam_meth.py → mojo-align root
     return Path(__file__).resolve().parents[2]
@@ -1115,6 +1152,11 @@ def run_mojo_fq2bam_meth(
         encoding="utf-8",
     )
     shutil.copy2(metrics_json, out_qc_dir / f"{sample_id}.json")
+    write_picard_deduplicate_metrics(
+        sample_id=sample_id,
+        out_path=out_qc_dir / f"{sample_id}.deduplicate_metrics.txt",
+        flagstat=flagstat,
+    )
 
     return {
         "bamPath": str(out_bam),

@@ -548,25 +548,117 @@ struct PairedHits(Copyable, Movable):
         self.r2 = r2.copy()
 
 
+def _mapped_query_span(qlen: Int, soft_l: Int, soft_r: Int) -> Int:
+    var sl = soft_l
+    var sr = soft_r
+    if sl < 0:
+        sl = 0
+    if sr < 0:
+        sr = 0
+    if sl + sr >= qlen:
+        return qlen
+    return qlen - sl - sr
+
+
+def _pe_insert_size_abs(
+    pos1: Int,
+    qlen1: Int,
+    sl1: Int,
+    sr1: Int,
+    pos2: Int,
+    qlen2: Int,
+    sl2: Int,
+    sr2: Int,
+) -> Int:
+    """Outer fragment size (0-based pos) for an FR pair, BWA-shaped."""
+    if pos1 <= pos2:
+        return pos2 + _mapped_query_span(qlen2, sl2, sr2) - pos1
+    return pos1 + _mapped_query_span(qlen1, sl1, sr1) - pos2
+
+
+def fm_is_proper_fr_pair(
+    tid1: Int,
+    pos1_0: Int,
+    flag1: Int,
+    sl1: Int,
+    sr1: Int,
+    qlen1: Int,
+    tid2: Int,
+    pos2_0: Int,
+    flag2: Int,
+    sl2: Int,
+    sr2: Int,
+    qlen2: Int,
+    max_insert: Int,
+) -> Bool:
+    """Illumina FR: R1 forward, R2 reverse, same tid, insert within max."""
+    if tid1 < 0 or tid2 < 0 or tid1 != tid2:
+        return False
+    if (flag1 & 4) != 0 or (flag2 & 4) != 0:
+        return False
+    if (flag1 & 16) != 0 or (flag2 & 16) == 0:
+        return False
+    var isize = _pe_insert_size_abs(pos1_0, qlen1, sl1, sr1, pos2_0, qlen2, sl2, sr2)
+    return isize >= 0 and isize <= max_insert
+
+
 def pair_hits(h1: LinearHit, h2: LinearHit) raises -> PairedHits:
-    """Set PE flags / mate fields when both map to the same contig."""
+    """Set PE flags / mate fields; proper-pair (0x2) only for FR + insert window."""
+    var max_is = 500
     var a = h1.copy()
     var b = h2.copy()
     a.flag = a.flag | 1 | 64  # paired + read1
     b.flag = b.flag | 1 | 128  # paired + read2
-    if a.contig != "*" and b.contig != "*" and a.contig == b.contig:
-        a.flag = a.flag | 2
-        b.flag = b.flag | 2
-        a.rnext = "="
-        b.rnext = "="
+    if a.contig != "*" and b.contig != "*":
+        if a.contig == b.contig:
+            a.rnext = "="
+            b.rnext = "="
+        else:
+            a.rnext = b.contig
+            b.rnext = a.contig
         a.pnext = b.pos
         b.pnext = a.pos
-        var tlen = b.pos - a.pos
-        if tlen < 0:
-            tlen = -tlen
-        tlen = tlen + b.seq.byte_length()
-        a.tlen = tlen
-        b.tlen = -tlen
+        var qlen1 = a.seq.byte_length()
+        var qlen2 = b.seq.byte_length()
+        var pos1_0 = a.pos - 1
+        var pos2_0 = b.pos - 1
+        if fm_is_proper_fr_pair(
+            0,
+            pos1_0,
+            a.flag,
+            0,
+            0,
+            qlen1,
+            0,
+            pos2_0,
+            b.flag,
+            0,
+            0,
+            qlen2,
+            max_is,
+        ):
+            a.flag = a.flag | 2
+            b.flag = b.flag | 2
+            var tlen = b.pos - a.pos
+            if tlen < 0:
+                tlen = -tlen
+            tlen = tlen + qlen2
+            if a.pos <= b.pos:
+                a.tlen = tlen
+                b.tlen = -tlen
+            else:
+                a.tlen = -tlen
+                b.tlen = tlen
+        else:
+            var tlen = _pe_insert_size_abs(
+                pos1_0, qlen1, 0, 0, pos2_0, qlen2, 0, 0
+            )
+            if a.pos <= b.pos:
+                a.tlen = tlen
+                b.tlen = -tlen
+            else:
+                a.tlen = -tlen
+                b.tlen = tlen
     else:
         # SAM 0x8 = next segment in the template unmapped (set on the mate).
         if a.contig == "*":

@@ -15,6 +15,7 @@ from engine.fq2bam_meth import (
     resolve_linear_mapper,
     run_mojo_fq2bam_meth,
     write_parabricks_shaped_metrics,
+    write_picard_deduplicate_metrics,
     _parse_flagstat,
     _parse_samtools_stats,
 )
@@ -130,6 +131,30 @@ def test_resolve_linear_engine_default_is_fm(monkeypatch: pytest.MonkeyPatch):
     )
 
 
+def test_picard_deduplicate_metrics_format(tmp_path: Path):
+    out = tmp_path / "s.deduplicate_metrics.txt"
+    write_picard_deduplicate_metrics(
+        sample_id="s",
+        out_path=out,
+        flagstat={
+            "total": 1000,
+            "mapped": 900,
+            "paired": 1000,
+            "duplicates": 200,
+        },
+    )
+    text = out.read_text()
+    assert "## METRICS CLASS\tpicard.sam.DuplicationMetrics" in text
+    body = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+    assert len(body) == 2
+    assert body[0].startswith("LIBRARY\t")
+    cols = body[1].split("\t")
+    assert cols[0] == "s"
+    assert cols[2] == "500"  # READ_PAIRS_EXAMINED
+    assert cols[6] == "100"  # READ_PAIR_DUPLICATES
+    assert float(cols[8]) == 0.2
+
+
 def test_metrics_marks_placeholders(tmp_path: Path):
     out = tmp_path / "m.json"
     write_parabricks_shaped_metrics(
@@ -184,6 +209,7 @@ def test_end_to_end_mojo_mapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert metrics["engine"] == "mojo_fq2bam_meth"
     assert metrics["mapper"] in {"mojo", "bwa_fallback"}
     assert metrics["alignment_summary"]["mapped_reads"] >= 1
+    assert (qc / "toy.deduplicate_metrics.txt").is_file()
     assert result["bamPath"] == str(out_bam)
 
 
