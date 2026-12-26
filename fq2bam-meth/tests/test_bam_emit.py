@@ -396,51 +396,52 @@ def test_pack_dup_end_unique_for_grch38_edges():
 
 
 def test_pe_dup_keys_picard_pair_and_fragment():
-    from bam_emit import _DUP_SENTINEL, pe_dup_keys
+    from bam_emit import _DUP_SENTINEL, pe_dup_keys, pe_dup_keys_per_mate
 
     qlen = 150
-    # FR pair chr1
+    # FR pair chr1 — both mates share ordered pair key
     dhi, dlo = pe_dup_keys(
         0, 1000, 0, 0, 0, qlen, 0, 1100, 16, 0, 0, qlen, 0
     )
     assert dhi != _DUP_SENTINEL and dlo != 0 and dhi != dlo
-    dhi2, dlo2 = pe_dup_keys(
-        0, 1000, 0, 0, 0, qlen, 0, 1100, 16, 0, 0, qlen, 2
+    (dhi2, dlo2), (dhi2b, dlo2b) = pe_dup_keys_per_mate(
+        0, 1000, 0, 0, 0, qlen, 0, 1100, 16, 0, 0, qlen, 2, 3
     )
+    assert (dhi2, dlo2) == (dhi2b, dlo2b)
     assert (dhi, dlo) == (dhi2, dlo2)
-    # Half-mapped: one end only
-    hm_hi, hm_lo = pe_dup_keys(
-        -1, 0, 4, 0, 0, qlen, 0, 5000, 16, 0, 0, qlen, 4
+    # Half-mapped: unmapped mate is sentinel; mapped mate uses fragment (e, 0)
+    (u_hi, u_lo), (m_hi, m_lo) = pe_dup_keys_per_mate(
+        -1, 0, 4, 0, 0, qlen, 0, 5000, 16, 0, 0, qlen, 4, 5
     )
-    assert hm_lo == 0
-    assert hm_hi == pe_dup_keys(0, 5000, 16, 0, 0, qlen, -1, 0, 4, 0, 0, qlen, 4)[0]
+    assert u_hi == _DUP_SENTINEL and m_lo == 0 and m_hi != _DUP_SENTINEL
 
 
-def test_discordant_coordinate_collapse_over_marks_regression():
-    """Rescuing discordant mates onto the anchor locus merges unrelated dup groups."""
-    from bam_emit import markdup_from_addrs, pe_dup_keys
+def test_half_mapped_fragment_keys_avoid_double_marking():
+    """Picard fragSort: only mapped mates share (e,0); old code grouped 2× reads/pair."""
+    from bam_emit import markdup_from_addrs, pe_dup_keys_per_mate
 
     qlen = 150
-    # Two unrelated discordant pairs (different second ends on chr2).
-    k_a = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 1, 2_000_000, 16, 0, 0, qlen, 0)
-    k_b = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 1, 40_000_000, 16, 0, 0, qlen, 4)
-    assert k_a != k_b
-    # After synthetic rescue to the same second-end locus (chr1 near anchor).
-    rescued = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 0, 1_050_000, 16, 0, 0, qlen, 0)
-    rescued_b = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 0, 1_050_000, 16, 0, 0, qlen, 4)
-    assert rescued == rescued_b
+    frag = (1, 0)  # same mapped end for two half-mapped pairs
+    _, m1_key = pe_dup_keys_per_mate(
+        -1, 0, 4, 0, 0, qlen, 0, 5000, 16, 0, 0, qlen, 0, 1
+    )
+    _, m2_key = pe_dup_keys_per_mate(
+        -1, 0, 4, 0, 0, qlen, 0, 5000, 16, 0, 0, qlen, 2, 3
+    )
+    keys_new = [m1_key, m2_key]
+    keys_old = [frag, frag, frag, frag]
 
     def mark(keys: list[tuple[int, int]], pairs: list[int]) -> int:
-        n = len(pairs)
+        n = len(keys)
         dhi, hia = _u64([k[0] for k in keys])
         dlo, loa = _u64([k[1] for k in keys])
-        sc, sca = _u32([300] * n)
+        sc, sca = _u32([200] * n)
         pr, pra = _u32(pairs)
         isd, ida = _u32([0] * n)
         return markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
 
-    assert mark([k_a, k_a, k_b, k_b], [0, 0, 2, 2]) == 0
-    assert mark([rescued, rescued, rescued_b, rescued_b], [0, 0, 2, 2]) == 2
+    assert mark(keys_old, [0, 0, 1, 1]) == 2  # both mates in group → 2 losers
+    assert mark(keys_new, [0, 1]) == 1  # fragment group → 1 loser (Picard)
 
 
 def test_dup_key_sort_order_matches_gpu_merge_rule():

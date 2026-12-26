@@ -79,6 +79,56 @@ def pack_dup_end(tid: int, u5: int, strand: int) -> int:
     return (t << 48) | ((strand & 1) << 47) | (u & _DUP_PACK_MASK)
 
 
+def pe_dup_keys_per_mate(
+    tid1: int,
+    pos1: int,
+    flag1: int,
+    sl1: int,
+    sr1: int,
+    qlen1: int,
+    tid2: int,
+    pos2: int,
+    flag2: int,
+    sl2: int,
+    sr2: int,
+    qlen2: int,
+    rec_index_r1: int,
+    rec_index_r2: int | None = None,
+    global_base: int = 0,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Picard-style dup keys per mate (matches ``linear_gpu_fm._emit_bam_from_batch``).
+
+    Half-mapped pairs use fragment keys on the mapped mate only; the unmapped
+    mate gets a unique sentinel so it does not inflate fragment duplicate groups
+    (coordinate-sorted Picard skips unmapped reads in MarkDuplicates).
+    """
+    i1 = int(rec_index_r1)
+    i2 = int(rec_index_r2 if rec_index_r2 is not None else rec_index_r1 + 1)
+    uniq1 = (global_base + i1) & ((1 << 64) - 1)
+    uniq2 = (global_base + i2) & ((1 << 64) - 1)
+    if tid1 < 0 and tid2 < 0:
+        return (_DUP_SENTINEL, uniq1), (_DUP_SENTINEL, uniq2)
+    e1 = pack_dup_end(
+        tid1,
+        unclipped_5prime_0based(flag1, pos1, sl1, sr1, qlen1),
+        (flag1 >> 4) & 1,
+    )
+    e2 = pack_dup_end(
+        tid2,
+        unclipped_5prime_0based(flag2, pos2, sl2, sr2, qlen2),
+        (flag2 >> 4) & 1,
+    )
+    if tid1 < 0:
+        return (_DUP_SENTINEL, uniq1), (e2, 0)
+    if tid2 < 0:
+        return (e1, 0), (_DUP_SENTINEL, uniq2)
+    if e1 <= e2:
+        pair_key = (e1, e2)
+    else:
+        pair_key = (e2, e1)
+    return pair_key, pair_key
+
+
 def pe_dup_keys(
     tid1: int,
     pos1: int,
@@ -94,26 +144,13 @@ def pe_dup_keys(
     qlen2: int,
     rec_index_r1: int,
 ) -> tuple[int, int]:
-    """Picard-style (dhi, dlo) for one PE fragment (both mates share the key)."""
-    if tid1 < 0 and tid2 < 0:
-        return _DUP_SENTINEL, rec_index_r1
-    e1 = pack_dup_end(
-        tid1,
-        unclipped_5prime_0based(flag1, pos1, sl1, sr1, qlen1),
-        (flag1 >> 4) & 1,
+    """Mapped-mate dup key for a pair (legacy helper; both-mapped only)."""
+    k1, k2 = pe_dup_keys_per_mate(
+        tid1, pos1, flag1, sl1, sr1, qlen1, tid2, pos2, flag2, sl2, sr2, qlen2, rec_index_r1
     )
-    e2 = pack_dup_end(
-        tid2,
-        unclipped_5prime_0based(flag2, pos2, sl2, sr2, qlen2),
-        (flag2 >> 4) & 1,
-    )
-    if tid1 < 0:
-        return e2, 0
-    if tid2 < 0:
-        return e1, 0
-    if e1 <= e2:
-        return e1, e2
-    return e2, e1
+    if k1 == k2:
+        return k1
+    return k1 if tid1 >= 0 else k2
 
 
 def _pack_seq(seq: bytes) -> bytes:
