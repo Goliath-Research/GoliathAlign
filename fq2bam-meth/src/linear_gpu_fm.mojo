@@ -560,6 +560,7 @@ def _fm_mapq_from_hits(best_nm: Int, second_nm: Int, n_at_best: Int) -> Int:
 
 
 def _fm_pe_max_insert() raises -> Int:
+    """Read once on the main thread; never call from ``parallelize`` workers."""
     return _env_int("METHYLGRAPHER_FM_MAX_INSERT", 1000)
 
 
@@ -874,6 +875,7 @@ def _emit_bam_from_batch(
     len_addr: Int,
     score_addr: Int,
     pair_addr: Int,
+    fm_max_insert: Int,
     mut n_reads: Int,
     mut n_mapped: Int,
     n_batches: Int,
@@ -1023,7 +1025,7 @@ def _emit_bam_from_batch(
             var tlen1 = 0
             var tlen2 = 0
             var qlen2 = Int(orig2_n[unsafe_offset=pj])
-            var max_is = _fm_pe_max_insert()
+            var max_is = fm_max_insert
             if tid1 >= 0:
                 ntid2 = tid1
                 npos2 = pos1
@@ -3142,6 +3144,7 @@ def map_fastq_fm_gpu(
                     imm h_len,
                     imm h_score,
                     imm h_pair,
+                    imm fm_max_insert,
                     mut n_reads,
                     mut n_mapped,
                     imm tile_chunks,
@@ -3188,6 +3191,7 @@ def map_fastq_fm_gpu(
                                 Int(h_len.unsafe_ptr()),
                                 Int(h_score.unsafe_ptr()),
                                 Int(h_pair.unsafe_ptr()),
+                                fm_max_insert,
                                 n_reads,
                                 n_mapped,
                                 tile_chunks,
@@ -3599,6 +3603,7 @@ def map_fastq_fm_gpu(
                     Int(h_len.unsafe_ptr()),
                     Int(h_score.unsafe_ptr()),
                     Int(h_pair.unsafe_ptr()),
+                    fm_max_insert,
                     n_reads,
                     n_mapped,
                     tile_chunks,
