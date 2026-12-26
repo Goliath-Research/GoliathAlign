@@ -406,7 +406,7 @@ def _flush_sorted_bam_run(
 ) raises:
     if n_tile <= 0:
         return
-    gpu_sort_markdup(
+    _ = gpu_sort_markdup(
         api,
         n_tile,
         coord_addr,
@@ -3712,7 +3712,7 @@ def map_fastq_fm_gpu(
                 bam_w.close()
             else:
                 if n_reads > 0:
-                    gpu_sort_markdup(
+                    n_dups = gpu_sort_markdup(
                         api,
                         n_reads,
                         Int(h_coord.unsafe_ptr()),

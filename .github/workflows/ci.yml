@@ -89,6 +89,7 @@ jobs:
           pixi run python -m pytest \
             gpu-common/tests \
             fq2bam-meth/tests/test_fq2bam_meth.py \
+            fq2bam-meth/tests/test_bam_emit.py \
             fq2bam-meth/tests/test_compare_linear_align_parity.py \
             fq2bam-meth/tests/test_fm_emit_parallel_gil.py \
             fq2bam-meth/tests/test_mojo_linear_pack.py \

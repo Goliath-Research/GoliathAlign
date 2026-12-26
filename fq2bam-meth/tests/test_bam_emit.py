@@ -284,6 +284,57 @@ def test_unclipped_5prime_reverse_uses_trailing_soft_clip():
     assert rev != pos0 + mid + sl - 1
 
 
+def test_markdup_from_addrs_matches_markdup_runs():
+    import array
+    from types import SimpleNamespace
+
+    from bam_emit import _markdup_runs, markdup_from_addrs
+
+    n = 260  # not a multiple of 256 (GPU radix regression size)
+    dhi_v = [1, 1, 1, 2, 2] + [3] * (n - 5)
+    dlo_v = [10, 10, 11, 0, 0] + [7] * (n - 5)
+    scores = [100, 90, 80, 50, 40] + [30] * (n - 5)
+    pairs = [0, 1, 2, 3, 4] + list(range(5, n))
+    dhi, hia = _u64(dhi_v)
+    dlo, loa = _u64(dlo_v)
+    sc, sca = _u32(scores)
+    pr, pra = _u32(pairs)
+    isd, ida = _u32([0] * n)
+
+    marked = markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
+    assert marked == sum(1 for x in list(isd) if x == 1)
+
+    idx = list(range(n))
+    idx.sort(key=lambda i: (dhi_v[i], dlo_v[i], i))
+    keys = SimpleNamespace(
+        n=n,
+        dhi=array.array("Q", dhi_v),
+        dlo=array.array("Q", dlo_v),
+        score=array.array("I", scores),
+        pair=array.array("I", pairs),
+        dupperm=array.array("I", idx),
+    )
+    flags = [array.array("B", [0] * n)]
+    marked_runs = _markdup_runs([(keys, Path("."))], flags)
+    assert marked == marked_runs
+    assert list(isd) == list(flags[0])
+    _ = (sc, pr, dhi, dlo)
+
+
+def test_markdup_from_addrs_marks_weaker_pair_only():
+    from bam_emit import markdup_from_addrs
+
+    dhi, hia = _u64([5, 5, 5, 5])
+    dlo, loa = _u64([1, 1, 1, 1])
+    sc, sca = _u32([200, 200, 100, 100])
+    pr, pra = _u32([10, 10, 11, 11])
+    isd, ida = _u32([0, 0, 0, 0])
+    marked = markdup_from_addrs(4, hia, loa, sca, pra, ida, 0)
+    assert marked == 2
+    assert list(isd) == [0, 0, 1, 1]
+    _ = (dhi, dlo, sc, pr)
+
+
 def test_markdup_runs_requires_globally_unique_pair_ids():
     """Tile-local pair IDs (same pid in two runs) must not keep both duplicates.
 
