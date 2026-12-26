@@ -2,14 +2,14 @@
 #
 # LSD 8-bit radix on 64-bit keys, tiled so device working set is O(tile) not
 # O(n). Default tile = n (one shot, same as before). METHYLGRAPHER_FM_SORT_TILE
-# forces smaller tiles; host k-way merge reconstructs global order. Markdup is
-# a host scan on the merged dup-key order
-# (same rule as the old GPU kernel).
+# forces smaller tiles; host k-way merge reconstructs global order. Oneshot markdup
+# uses host argsort (``markdup_from_addrs``); tile-merge uses ``order_run_perms``.
 
 from std.collections import List
 from std.memory import Pointer, unsafe_memcpy
 from std.os import getenv
 from std.sys import has_accelerator
+from std.python import Python
 
 
 def _sort_tile_size(n: Int) raises -> Int:
@@ -32,14 +32,17 @@ def gpu_sort_markdup(
     perm_addr: Int,
     do_markdup: Bool,
     dup_perm_addr: Int,
-) raises:
-    """Sort ``n`` records. Writes original-order ``is_dup`` and coord ``perm``.
+) raises -> Int:
+    """GPU coordinate sort; optional host Picard markdup (oneshot only).
+
+    Returns duplicate reads marked (0 when ``dup_perm_addr != 0`` — tile-merge
+  marks in ``BamRunStore.merge_into`` after ``order_run_perms``).
 
     Addresses are host pointers to UInt64 (coord/dup_*) or UInt32
     (score/pair/is_dup/perm) arrays of length ``n``.
     """
     if n <= 0:
-        return
+        return 0
     comptime if not has_accelerator():
         raise Error("gpu_sort_markdup requires accelerator build")
     else:
@@ -254,42 +257,10 @@ def gpu_sort_markdup(
         )
         var ctx = DeviceContext(api=api)
         var h_coord = ctx.enqueue_create_host_buffer[DType.uint64](n)
-        var h_dhi = ctx.enqueue_create_host_buffer[DType.uint64](n)
-        var h_dlo = ctx.enqueue_create_host_buffer[DType.uint64](n)
-        var h_score = ctx.enqueue_create_host_buffer[DType.uint32](n)
-        var h_pair = ctx.enqueue_create_host_buffer[DType.uint32](n)
         unsafe_memcpy(
             dest=h_coord.unsafe_ptr(),
             src=Pointer[UInt64, MutAnyOrigin](
                 unsafe_from_address=coord_addr
-            ),
-            count=n,
-        )
-        unsafe_memcpy(
-            dest=h_dhi.unsafe_ptr(),
-            src=Pointer[UInt64, MutAnyOrigin](
-                unsafe_from_address=dup_hi_addr
-            ),
-            count=n,
-        )
-        unsafe_memcpy(
-            dest=h_dlo.unsafe_ptr(),
-            src=Pointer[UInt64, MutAnyOrigin](
-                unsafe_from_address=dup_lo_addr
-            ),
-            count=n,
-        )
-        unsafe_memcpy(
-            dest=h_score.unsafe_ptr(),
-            src=Pointer[UInt32, MutAnyOrigin](
-                unsafe_from_address=score_addr
-            ),
-            count=n,
-        )
-        unsafe_memcpy(
-            dest=h_pair.unsafe_ptr(),
-            src=Pointer[UInt32, MutAnyOrigin](
-                unsafe_from_address=pair_addr
             ),
             count=n,
         )
@@ -302,11 +273,9 @@ def gpu_sort_markdup(
         var d_hist = ctx.enqueue_create_buffer[DType.uint32](hist_n)
         var d_off = ctx.enqueue_create_buffer[DType.uint32](hist_n)
         var d_tot = ctx.enqueue_create_buffer[DType.uint32](BINS)
-        var d_hi_src = ctx.enqueue_create_buffer[DType.uint64](tile)
         var h_tot = ctx.enqueue_create_host_buffer[DType.uint32](BINS)
         var h_base = ctx.enqueue_create_host_buffer[DType.uint32](BINS)
         var h_tile_key = ctx.enqueue_create_host_buffer[DType.uint64](tile)
-        var h_tile_hi = ctx.enqueue_create_host_buffer[DType.uint64](tile)
         var h_tile_idx = ctx.enqueue_create_host_buffer[DType.uint32](tile)
         var run_orig = ctx.enqueue_create_host_buffer[DType.uint32](n)
         var tlen = List[Int](length=n_tiles, fill=0)
@@ -319,153 +288,8 @@ def gpu_sort_markdup(
             tlen[ti] = nt
             ti += 1
 
+        var n_marked = 0
         var t = 0
-        while t < n_tiles:
-            var base = t * tile
-            var n_t = tlen[t]
-            var grid_n = (n_t + BLOCK - 1) // BLOCK
-            unsafe_memcpy(
-                dest=h_tile_key.unsafe_ptr(),
-                src=h_dlo.unsafe_ptr().unsafe_offset(base),
-                count=n_t,
-            )
-            ctx.enqueue_copy(src_buf=h_tile_key, dst_buf=d_key_a)
-            ctx.enqueue_function[init_idx_kernel](
-                d_idx_a.unsafe_ptr(),
-                Int64(n_t),
-                grid_dim=grid_n,
-                block_dim=BLOCK,
-            )
-            radix8(
-                ctx,
-                d_key_a,
-                d_key_b,
-                d_idx_a,
-                d_idx_b,
-                d_hist,
-                d_off,
-                d_tot,
-                h_tot,
-                h_base,
-                n_t,
-            )
-            unsafe_memcpy(
-                dest=h_tile_hi.unsafe_ptr(),
-                src=h_dhi.unsafe_ptr().unsafe_offset(base),
-                count=n_t,
-            )
-            ctx.enqueue_copy(src_buf=h_tile_hi, dst_buf=d_hi_src)
-            ctx.enqueue_function[permute_u64_kernel](
-                d_hi_src.unsafe_ptr(),
-                d_idx_a.unsafe_ptr(),
-                d_key_a.unsafe_ptr(),
-                Int64(n_t),
-                grid_dim=grid_n,
-                block_dim=BLOCK,
-            )
-            radix8(
-                ctx,
-                d_key_a,
-                d_key_b,
-                d_idx_a,
-                d_idx_b,
-                d_hist,
-                d_off,
-                d_tot,
-                h_tot,
-                h_base,
-                n_t,
-            )
-            ctx.enqueue_copy(src_buf=d_idx_a, dst_buf=h_tile_idx)
-            ctx.synchronize()
-            var i = 0
-            while i < n_t:
-                var loc = Int(h_tile_idx[i])
-                run_orig[base + i] = UInt32(base + loc)
-                i += 1
-            t += 1
-
-        var h_dup = ctx.enqueue_create_host_buffer[DType.uint32](n)
-        var zi = 0
-        while zi < n:
-            h_dup[zi] = 0
-            zi += 1
-        if do_markdup:
-            var merged = ctx.enqueue_create_host_buffer[DType.uint32](n)
-            var head = List[Int](length=n_tiles, fill=0)
-            var out_i = 0
-            while out_i < n:
-                var best = -1
-                var t2 = 0
-                while t2 < n_tiles:
-                    if head[t2] < tlen[t2]:
-                        var o = Int(run_orig[t2 * tile + head[t2]])
-                        if best < 0:
-                            best = t2
-                        else:
-                            var bo = Int(run_orig[best * tile + head[best]])
-                            var hi = h_dhi[o]
-                            var bhi = h_dhi[bo]
-                            var lo = h_dlo[o]
-                            var blo = h_dlo[bo]
-                            var take = False
-                            if hi < bhi:
-                                take = True
-                            elif hi == bhi:
-                                if lo < blo:
-                                    take = True
-                                elif lo == blo and o < bo:
-                                    take = True
-                            if take:
-                                best = t2
-                    t2 += 1
-                merged[out_i] = run_orig[best * tile + head[best]]
-                head[best] = head[best] + 1
-                out_i += 1
-            var sentinel = ~UInt64(0)
-            var gi = 0
-            while gi < n:
-                var o0 = Int(merged[gi])
-                if h_dhi[o0] == sentinel:
-                    h_dup[o0] = 0
-                    gi += 1
-                    continue
-                var gj = gi + 1
-                while gj < n:
-                    var oj = Int(merged[gj])
-                    if h_dhi[oj] != h_dhi[o0] or h_dlo[oj] != h_dlo[o0]:
-                        break
-                    gj += 1
-                var best_pair = h_pair[o0]
-                var best_score = h_score[o0]
-                var gk = gi
-                while gk < gj:
-                    var ok = Int(merged[gk])
-                    var sc = h_score[ok]
-                    var pid = h_pair[ok]
-                    if sc > best_score or (sc == best_score and pid < best_pair):
-                        best_score = sc
-                        best_pair = pid
-                    gk += 1
-                gk = gi
-                while gk < gj:
-                    var ok2 = Int(merged[gk])
-                    if h_pair[ok2] != best_pair:
-                        h_dup[ok2] = 1
-                    else:
-                        h_dup[ok2] = 0
-                    gk += 1
-                gi = gj
-            if dup_perm_addr != 0:
-                var dpi = 0
-                var dp = Pointer[UInt32, MutAnyOrigin](
-                    unsafe_from_address=dup_perm_addr
-                )
-                while dpi < n:
-                    dp[unsafe_offset=dpi] = merged[dpi]
-                    dpi += 1
-
-        t = 0
         while t < n_tiles:
             var base2 = t * tile
             var n_t2 = tlen[t]
@@ -533,13 +357,27 @@ def gpu_sort_markdup(
             src=h_perm.unsafe_ptr(),
             count=n,
         )
-        unsafe_memcpy(
-            dest=Pointer[UInt32, MutAnyOrigin](
+        if do_markdup and dup_perm_addr == 0:
+            var py = Python.import_module("bam_emit")
+            n_marked = Int(
+                py=py.markdup_from_addrs(
+                    n,
+                    dup_hi_addr,
+                    dup_lo_addr,
+                    score_addr,
+                    pair_addr,
+                    is_dup_addr,
+                    0,
+                )
+            )
+        else:
+            var dp = Pointer[UInt32, MutAnyOrigin](
                 unsafe_from_address=is_dup_addr
-            ),
-            src=h_dup.unsafe_ptr(),
-            count=n,
-        )
+            )
+            var zi = 0
+            while zi < n:
+                dp[unsafe_offset=zi] = 0
+                zi += 1
         if dup_perm_addr != 0 and not do_markdup:
             var dp2 = Pointer[UInt32, MutAnyOrigin](
                 unsafe_from_address=dup_perm_addr
@@ -548,3 +386,4 @@ def gpu_sort_markdup(
             while ii < n:
                 dp2[unsafe_offset=ii] = UInt32(ii)
                 ii += 1
+        return n_marked

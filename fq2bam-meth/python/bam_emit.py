@@ -605,6 +605,82 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
+def markdup_from_addrs(
+    n: int,
+    dhi_addr: int,
+    dlo_addr: int,
+    score_addr: int,
+    pair_addr: int,
+    is_dup_addr: int,
+    dupperm_addr: int = 0,
+) -> int:
+    """Picard-style PE markdup on one sorted batch (oneshot GPU path).
+
+    Uses a host argsort on (dhi, dlo, orig): GPU radix dup-key order can disagree
+    with a correct sort on large n, which over-splits duplicate groups and
+    over-marks (~1.8× Clara on full parabricks_sample). Tile-merge avoids this
+    via ``order_run_perms`` + ``_markdup_runs``.
+    """
+    return _markdup_sorted_indices(
+        int(n),
+        (ctypes.c_uint64 * int(n)).from_address(int(dhi_addr)),
+        (ctypes.c_uint64 * int(n)).from_address(int(dlo_addr)),
+        (ctypes.c_uint32 * int(n)).from_address(int(score_addr)),
+        (ctypes.c_uint32 * int(n)).from_address(int(pair_addr)),
+        (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr)),
+        (
+            (ctypes.c_uint32 * int(n)).from_address(int(dupperm_addr))
+            if dupperm_addr
+            else None
+        ),
+    )
+
+
+def _markdup_sorted_indices(
+    n: int,
+    dhi: Any,
+    dlo: Any,
+    score: Any,
+    pair: Any,
+    is_dup: Any,
+    dupperm: Any | None,
+) -> int:
+    idx = list(range(n))
+    idx.sort(key=lambda i: (dhi[i], dlo[i], i))
+    if dupperm is not None:
+        for j, i in enumerate(idx):
+            dupperm[j] = i
+    marked = 0
+    gi = 0
+    while gi < n:
+        o0 = idx[gi]
+        if dhi[o0] == _DUP_SENTINEL:
+            is_dup[o0] = 0
+            gi += 1
+            continue
+        gj = gi + 1
+        while gj < n and dhi[idx[gj]] == dhi[o0] and dlo[idx[gj]] == dlo[o0]:
+            gj += 1
+        best_pair = pair[o0]
+        best_score = score[o0]
+        for gk in range(gi, gj):
+            ok = idx[gk]
+            sc = score[ok]
+            pid = pair[ok]
+            if sc > best_score or (sc == best_score and pid < best_pair):
+                best_score = sc
+                best_pair = pid
+        for gk in range(gi, gj):
+            ok2 = idx[gk]
+            if pair[ok2] != best_pair:
+                is_dup[ok2] = 1
+                marked += 1
+            else:
+                is_dup[ok2] = 0
+        gi = gj
+    return marked
+
+
 def order_run_perms(
     n: int,
     coord_addr: int,
