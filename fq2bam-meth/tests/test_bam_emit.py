@@ -335,6 +335,18 @@ def test_markdup_from_addrs_marks_weaker_pair_only():
     _ = (dhi, dlo, sc, pr)
 
 
+def test_reconcile_clears_split_mate_duplicate_flags():
+    """Split duplicate flags on one mate are cleared for the whole template."""
+    from bam_emit import reconcile_pe_duplicate_mate_flags
+
+    isd, ida = _u32([1, 0, 0, 1])
+    pr, pra = _u32([0, 0, 1, 1])
+    cleared = reconcile_pe_duplicate_mate_flags(4, ida, pra)
+    assert cleared == 2
+    assert list(isd) == [0, 0, 0, 0]
+    _ = pr
+
+
 def test_markdup_runs_requires_globally_unique_pair_ids():
     """Tile-local pair IDs (same pid in two runs) must not keep both duplicates.
 

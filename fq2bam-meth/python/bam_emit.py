@@ -691,6 +691,55 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
+def count_pe_mate_dup_key_mismatch(n: int, dhi_addr: int, dlo_addr: int) -> int:
+    """Pairs (by emit index) whose sidecar dup keys differ between mates."""
+    n = int(n)
+    if n < 2:
+        return 0
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    mismatch = 0
+    i = 0
+    while i + 1 < n:
+        if int(dhi[i]) != int(dhi[i + 1]) or int(dlo[i]) != int(dlo[i + 1]):
+            mismatch += 1
+        i += 2
+    return mismatch
+
+
+def reconcile_pe_duplicate_mate_flags(
+    n: int, is_dup_addr: int, pair_addr: int
+) -> int:
+    """Clear split duplicate flags within a PE library template (pair id).
+
+    Picard marks duplicated pairs with both mates flagged. Independent dup-key
+    groups per read end can mark only one mate; drop those orphan flags.
+    Returns how many duplicate flags were cleared.
+    """
+    n = int(n)
+    if n <= 0:
+        return 0
+    is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    by_pair: dict[int, list[int]] = {}
+    for i in range(n):
+        pid = int(pair[i])
+        by_pair.setdefault(pid, []).append(i)
+    cleared = 0
+    for idxs in by_pair.values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(is_dup[a]) != int(is_dup[b]):
+            if is_dup[a]:
+                cleared += 1
+            if is_dup[b]:
+                cleared += 1
+            is_dup[a] = 0
+            is_dup[b] = 0
+    return cleared
+
+
 def markdup_from_addrs(
     n: int,
     dhi_addr: int,
@@ -699,25 +748,43 @@ def markdup_from_addrs(
     pair_addr: int,
     is_dup_addr: int,
     dupperm_addr: int = 0,
+    *,
+    pe_reconcile: bool = True,
 ) -> int:
     """Picard-style PE markdup on one sorted batch (host reference).
 
-    Used by tests and to build ``dupperm`` for tile-merge; oneshot GPU path
-    runs the same rule in ``gpu_sort_markdup`` after dup-key merge sort.
+    Oneshot FM runs this after GPU coordinate sort (dup keys unchanged).
+    ``pe_reconcile`` enforces both mates of a pair share the duplicate flag.
     """
-    return _markdup_sorted_indices(
-        int(n),
-        (ctypes.c_uint64 * int(n)).from_address(int(dhi_addr)),
-        (ctypes.c_uint64 * int(n)).from_address(int(dlo_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(score_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(pair_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr)),
+    n = int(n)
+    is_dup = (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr))
+    marked = _markdup_sorted_indices(
+        n,
+        (ctypes.c_uint64 * n).from_address(int(dhi_addr)),
+        (ctypes.c_uint64 * n).from_address(int(dlo_addr)),
+        (ctypes.c_uint32 * n).from_address(int(score_addr)),
+        (ctypes.c_uint32 * n).from_address(int(pair_addr)),
+        is_dup,
         (
-            (ctypes.c_uint32 * int(n)).from_address(int(dupperm_addr))
+            (ctypes.c_uint32 * n).from_address(int(dupperm_addr))
             if dupperm_addr
             else None
         ),
     )
+    reconcile_cleared = 0
+    if pe_reconcile and n > 0:
+        reconcile_cleared = reconcile_pe_duplicate_mate_flags(
+            n, is_dup_addr, pair_addr
+        )
+        marked = sum(int(is_dup[i]) for i in range(n))
+    mate_key_mismatch = count_pe_mate_dup_key_mismatch(n, dhi_addr, dlo_addr)
+    print(
+        "MojoLinear GPU-fm markdup "
+        f"mate_dup_key_mismatch={mate_key_mismatch} "
+        f"reconcile_cleared={reconcile_cleared} n={n}",
+        flush=True,
+    )
+    return marked
 
 
 def _markdup_sorted_indices(
@@ -914,6 +981,7 @@ class BamRunStore:
         ]
         if do_markdup:
             dups_marked = _markdup_runs(loaded, flags)
+            dups_marked = _reconcile_pe_dup_run_flags(loaded, flags)
         heap: list[tuple[tuple[int, int], int, int]] = []
         fhs: list[BinaryIO] = []
         heads: list[bytes | None] = []
@@ -957,6 +1025,36 @@ class _DupRunKeys(Protocol):
 
 class _BamSink(Protocol):
     def write_bytes(self, data: bytes | bytearray | memoryview) -> None: ...
+
+
+def _reconcile_pe_dup_run_flags(
+    loaded: Sequence[tuple[_DupRunKeys, Path]],
+    flags: list[array.array],
+) -> int:
+    """Align duplicate flags by global pair id across SSD merge tiles."""
+    by_pair: dict[int, list[tuple[int, int]]] = {}
+    for rid, (keys, _bam) in enumerate(loaded):
+        for i in range(keys.n):
+            pid = int(keys.pair[i])
+            by_pair.setdefault(pid, []).append((rid, i))
+    cleared = 0
+    for slots in by_pair.values():
+        if len(slots) != 2:
+            continue
+        (r0, i0), (r1, i1) = slots
+        if flags[r0][i0] != flags[r1][i1]:
+            if flags[r0][i0]:
+                cleared += 1
+            if flags[r1][i1]:
+                cleared += 1
+            flags[r0][i0] = 0
+            flags[r1][i1] = 0
+    marked = 0
+    for flags_run in flags:
+        for v in flags_run:
+            marked += int(v)
+    _ = cleared
+    return marked
 
 
 def _markdup_runs(
