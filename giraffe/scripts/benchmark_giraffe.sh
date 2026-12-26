@@ -8,8 +8,13 @@ cd "$ROOT"
 GFA="${GFA:-tests/data/toy.wl.gfa}"
 FQ1="${FQ1:-tests/data/giraffe_fixture/R1.fastq}"
 FQ2="${FQ2:-tests/data/giraffe_fixture/R2.fastq}"
-OUT_DIR="${OUT_DIR:-/tmp/giraffe_bench}"
-mkdir -p "$OUT_DIR"
+# A fixed name under the shared temp dir can be pre-created by another user
+# and filled with symlinks, so the default is a fresh private mktemp dir.
+if [[ -n "${OUT_DIR:-}" ]]; then
+  mkdir -p "$OUT_DIR"
+else
+  OUT_DIR="$(mktemp -d -t giraffe_bench.XXXXXXXX)"
+fi
 
 run_mojo() {
   local device="$1"
