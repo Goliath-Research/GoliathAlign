@@ -48,6 +48,7 @@ jobs:
           pixi run mojo run -I gpu-common/src gpu-common/tests/test_align_errors.mojo
           pixi run mojo run -I gpu-common/src gpu-common/tests/test_gpu_plugins.mojo
           pixi run mojo run -I fq2bam-meth/src fq2bam-meth/tests/test_linear_fastq.mojo
+          pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_pe_pair.mojo
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_bgzf.mojo
           (cd methylgrapher && pixi run mojo run -I ../gpu-common/src -I ../fq2bam-meth/src -I ../giraffe/src -I src tests/test_mcall_core.mojo)
           pixi run mojo run -I gpu-common/src -I numeric/src numeric/src/centroid_kernels.mojo
