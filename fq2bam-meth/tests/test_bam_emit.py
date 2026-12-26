@@ -486,3 +486,187 @@ def test_dup_key_sort_order_matches_gpu_merge_rule():
     marked = markdup_from_addrs(n, hia, loa, sca, pra, ida_gpu, 0)
     assert marked == sum(isd_ref)
     assert list(isd_gpu) == list(isd_ref)
+
+
+def _pack_minimal_bam_rec(
+    tid: int, pos: int, flag: int, qlen: int = 10, sl: int = 0, sr: int = 0
+) -> bytes:
+    import struct
+
+    from bam_emit import _pack_seq, _qual_phred, _reg2bin
+
+    mid = qlen - sl - sr
+    if mid < 1:
+        mid = 1
+    cigar: list[int] = []
+    if sl:
+        cigar.append((sl << 4) | 4)
+    cigar.append((mid << 4) | 0)
+    if sr:
+        cigar.append((sr << 4) | 4)
+    seq = b"A" * qlen
+    n_cigar = len(cigar)
+    l_qname = 3
+    qn = b"r\x00\x00"
+    block = 32 + l_qname + 4 * n_cigar + (qlen + 1) // 2 + qlen
+    end = pos + mid
+    if end <= pos:
+        end = pos + 1
+    bin_ = _reg2bin(pos, end)
+    rec = bytearray(4 + block)
+    struct.pack_into(
+        "<iiiIIiiii",
+        rec,
+        0,
+        block,
+        tid,
+        pos,
+        (bin_ << 16) | (60 << 8) | l_qname,
+        (flag << 16) | n_cigar,
+        qlen,
+        -1,
+        -1,
+        0,
+    )
+    off = 36
+    rec[off : off + l_qname] = qn
+    off += l_qname
+    if n_cigar:
+        struct.pack_into("<" + "I" * n_cigar, rec, off, *cigar)
+        off += 4 * n_cigar
+    packed = _pack_seq(seq)
+    rec[off : off + len(packed)] = packed
+    off += len(packed)
+    rec[off : off + qlen] = _qual_phred("", qlen)
+    return bytes(rec)
+
+
+def test_per_read_fragment_keys_can_mark_only_one_mate():
+    """Per-mate (e,0) keys duplicate independently; pair keys mark mates together."""
+    from bam_emit import markdup_from_addrs, pack_dup_end, pe_dup_keys_per_mate
+
+    e1 = pack_dup_end(0, 100, 0)
+    e2 = pack_dup_end(0, 200, 1)
+    (pair_hi, pair_lo), _mate2 = pe_dup_keys_per_mate(
+        0, 50, 99, 0, 0, 10, 0, 150, 147, 0, 0, 10, 0, 1
+    )
+    assert pair_hi != 0 and pair_lo != 0
+    assert _mate2 == (pair_hi, pair_lo)
+
+    frag_keys = [(e1, 0), (e2, 0), (e1, 0), (e2, 0)]
+    pair_keys = [(pair_hi, pair_lo)] * 4
+
+    def dup_flags(
+        keys: list[tuple[int, int]], scores: list[int] | None = None
+    ) -> list[int]:
+        n = 4
+        dhi, hia = _u64([k[0] for k in keys])
+        dlo, loa = _u64([k[1] for k in keys])
+        sc_v = scores if scores is not None else [500] * n
+        sc, sca = _u32(sc_v)
+        pr, pra = _u32([0, 0, 1, 1])
+        isd, ida = _u32([0] * n)
+        markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
+        return list(isd)
+
+    frag_flags = dup_flags(frag_keys, [500, 100, 500, 500])
+    pair_flags = dup_flags(pair_keys)
+    assert frag_flags[0] != frag_flags[1]
+    assert frag_flags[2] != frag_flags[3]
+    assert pair_flags[0] == pair_flags[1]
+    assert pair_flags[2] == pair_flags[3]
+    assert sum(pair_flags) == 2
+    assert sum(frag_flags) == 2
+
+
+def test_pair_keys_mark_both_mates_of_duplicate_pair():
+    """Picard pair-key groups mark both mates of the weaker duplicate pair."""
+    from bam_emit import markdup_from_addrs, pe_dup_keys_per_mate
+
+    (khi, klo), _m2 = pe_dup_keys_per_mate(
+        0, 50, 99, 0, 0, 10, 0, 150, 147, 0, 0, 10, 0, 1
+    )
+    assert _m2 == (khi, klo)
+    keys = [(khi, klo)] * 4
+    n = 4
+    dhi, hia = _u64([k[0] for k in keys])
+    dlo, loa = _u64([k[1] for k in keys])
+    sc, sca = _u32([100, 100, 90, 90])
+    pr, pra = _u32([0, 0, 1, 1])
+    isd, ida = _u32([0] * n)
+    marked = markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
+    assert marked == 2
+    assert list(isd) == [0, 0, 1, 1]
+
+
+def test_sync_dup_keys_from_arena_pair_keys(tmp_path: Path):
+    from bam_emit import pe_dup_keys_per_mate, sync_dup_keys_from_arena
+
+    r1a = _pack_minimal_bam_rec(0, 100, 99)
+    r2a = _pack_minimal_bam_rec(0, 150, 147)
+    r1b = _pack_minimal_bam_rec(0, 100, 99)
+    r2b = _pack_minimal_bam_rec(0, 150, 147)
+    blob = r1a + r2a + r1b + r2b
+    arena = BamArena(spill_dir=tmp_path / "arena")
+    buf = ctypes.create_string_buffer(blob)
+    arena.append_raw(ctypes.addressof(buf), len(blob))
+    n = 4
+    rec, ra = _u64([0, 0, 0, 0])
+    ln, la = _u32([len(r1a), len(r2a), len(r1b), len(r2b)])
+    offsets = [0, len(r1a), len(r1a) + len(r2a), len(r1a) + len(r2a) + len(r1b)]
+    for i, off in enumerate(offsets):
+        rec[i] = off  # chunk 0 only; offset in low 32 bits
+    hi, hia = _u64([1, 2, 1, 2])
+    lo, loa = _u64([0, 0, 0, 0])
+    sync_dup_keys_from_arena(arena, n, 0, ra, la, hia, loa, paired=True)
+    exp, exp2 = pe_dup_keys_per_mate(
+        0, 100, 99, 0, 0, 10, 0, 150, 147, 0, 0, 10, 0, 1, global_base=0
+    )
+    assert exp == exp2
+    assert (hi[0], lo[0]) == exp
+    assert (hi[1], lo[1]) == exp
+    _ = (rec, ln)
+
+
+def test_parse_bam_record_soft_clip_trailing_only_reverse():
+    """Trailing soft clip is right-only; reverse strand must not assign it to soft_l."""
+    from bam_emit import parse_bam_record_dup_fields
+
+    rec = _pack_minimal_bam_rec(0, 1000, flag=16 | 147, qlen=15, sl=0, sr=5)
+    tid, pos0, flag, soft_l, soft_r, qlen = parse_bam_record_dup_fields(rec)
+    assert tid == 0 and pos0 == 1000 and flag == (16 | 147)
+    assert soft_l == 0
+    assert soft_r == 5
+    assert qlen == 15
+
+
+def test_parse_bam_record_soft_clip_leading_only():
+    """Leading soft clip is left-only."""
+    from bam_emit import parse_bam_record_dup_fields
+
+    rec = _pack_minimal_bam_rec(0, 500, 99, qlen=15, sl=5, sr=0)
+    _tid, _pos0, _flag, soft_l, soft_r, qlen = parse_bam_record_dup_fields(rec)
+    assert soft_l == 5
+    assert soft_r == 0
+    assert qlen == 15
+
+
+def test_sync_dup_keys_logs_sidecar_mismatch_count(tmp_path: Path, capsys):
+    from bam_emit import sync_dup_keys_from_arena
+
+    r1a = _pack_minimal_bam_rec(0, 100, 99)
+    r2a = _pack_minimal_bam_rec(0, 150, 147)
+    blob = r1a + r2a
+    arena = BamArena(spill_dir=tmp_path / "arena2")
+    buf = ctypes.create_string_buffer(blob)
+    arena.append_raw(ctypes.addressof(buf), len(blob))
+    n = 2
+    rec, ra = _u64([0, len(r1a)])
+    ln, la = _u32([len(r1a), len(r2a)])
+    hi, hia = _u64([999, 998])
+    lo, loa = _u64([1, 2])
+    sync_dup_keys_from_arena(arena, n, 0, ra, la, hia, loa, paired=True)
+    out = capsys.readouterr().out
+    assert "sidecar_mismatch=2 n=2" in out
+    assert hi[0] != 999
+    _ = (rec, ln)

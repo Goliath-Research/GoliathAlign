@@ -691,6 +691,142 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
+def parse_bam_record_dup_fields(rec: bytes) -> tuple[int, int, int, int, int, int]:
+    """``(tid, pos0, flag, soft_l, soft_r, qlen)`` from one uncompressed BAM record.
+
+    Layout matches ``linear_gpu_fm._pack_bam_aln`` / ``BamWriter.write_batch``.
+    """
+    if len(rec) < 32:
+        raise ValueError("truncated BAM record")
+    tid, pos0 = struct.unpack_from("<ii", rec, 4)
+    bin_mq_lname = struct.unpack_from("<I", rec, 12)[0]
+    l_qname = bin_mq_lname & 0xFF
+    flag_n_cigar = struct.unpack_from("<I", rec, 16)[0]
+    flag = int(flag_n_cigar >> 16)
+    n_cigar = int(flag_n_cigar & 0xFFFF)
+    qlen = struct.unpack_from("<i", rec, 20)[0]
+    if qlen < 0:
+        qlen = 0
+    ops: list[tuple[int, int]] = []
+    off = 36 + l_qname
+    for _ in range(n_cigar):
+        if off + 4 > len(rec):
+            break
+        op = struct.unpack_from("<I", rec, off)[0]
+        off += 4
+        ops.append((op >> 4, op & 0xF))
+    soft_l = 0
+    oi = 0
+    while oi < len(ops) and ops[oi][1] == 4:
+        soft_l += ops[oi][0]
+        oi += 1
+    first_non_leading = oi
+    soft_r = 0
+    oj = len(ops) - 1
+    while oj >= first_non_leading and ops[oj][1] == 4:
+        soft_r += ops[oj][0]
+        oj -= 1
+    return tid, pos0, flag, soft_l, soft_r, qlen
+
+
+def sync_dup_keys_from_arena(
+    arena: BamArena,
+    n: int,
+    global_base: int,
+    rec_addr: int,
+    len_addr: int,
+    dhi_addr: int,
+    dlo_addr: int,
+    *,
+    paired: bool = True,
+) -> int:
+    """Overwrite sidecar dup keys from packed BAM (Picard pair keys per mate).
+
+    FM emit should write the same keys as ``pe_dup_keys_per_mate`` on the packed
+    BAM. This pass recomputes keys from arena records immediately before GPU
+    markdup, counts sidecar mismatches, prints one summary line, then overwrites.
+
+    Returns the number of records whose ``(dhi, dlo)`` were written.
+    """
+    n = int(n)
+    if n <= 0:
+        return 0
+    global_base = int(global_base)
+    rec = (ctypes.c_uint64 * n).from_address(int(rec_addr))
+    rlen = (ctypes.c_uint32 * n).from_address(int(len_addr))
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    n_chunks = int(arena.n_chunks())
+    chunk_addrs = [int(arena.chunk_addr(cid)) for cid in range(n_chunks)]
+
+    def record_bytes(orig: int) -> bytes:
+        packed = int(rec[orig])
+        cid = packed >> 32
+        loc = packed & 0xFFFFFFFF
+        ln = int(rlen[orig])
+        return ctypes.string_at(chunk_addrs[cid] + loc, ln)
+
+    mismatch = 0
+    updated = 0
+    i = 0
+    while i < n:
+        if paired and i + 1 < n:
+            t1, p1, f1, sl1, sr1, q1 = parse_bam_record_dup_fields(record_bytes(i))
+            t2, p2, f2, sl2, sr2, q2 = parse_bam_record_dup_fields(record_bytes(i + 1))
+            gi = global_base + i
+            (khi1, klo1), (khi2, klo2) = pe_dup_keys_per_mate(
+                t1,
+                p1,
+                f1,
+                sl1,
+                sr1,
+                q1,
+                t2,
+                p2,
+                f2,
+                sl2,
+                sr2,
+                q2,
+                gi,
+                gi + 1,
+                global_base=0,
+            )
+            if int(dhi[i]) != int(khi1) or int(dlo[i]) != int(klo1):
+                mismatch += 1
+            if int(dhi[i + 1]) != int(khi2) or int(dlo[i + 1]) != int(klo2):
+                mismatch += 1
+            dhi[i] = khi1
+            dlo[i] = klo1
+            dhi[i + 1] = khi2
+            dlo[i + 1] = klo2
+            i += 2
+            updated += 2
+        else:
+            t1, p1, f1, sl1, sr1, q1 = parse_bam_record_dup_fields(record_bytes(i))
+            gi = global_base + i
+            if t1 < 0:
+                nkhi = _DUP_SENTINEL
+                nklo = gi & ((1 << 64) - 1)
+            else:
+                nkhi = pack_dup_end(
+                    t1,
+                    unclipped_5prime_0based(f1, p1, sl1, sr1, q1),
+                    (f1 >> 4) & 1,
+                )
+                nklo = 0
+            if int(dhi[i]) != int(nkhi) or int(dlo[i]) != int(nklo):
+                mismatch += 1
+            dhi[i] = nkhi
+            dlo[i] = nklo
+            i += 1
+            updated += 1
+    print(
+        f"MojoLinear GPU-fm dup_key_sync sidecar_mismatch={mismatch} n={n}",
+        flush=True,
+    )
+    return updated
+
+
 def markdup_from_addrs(
     n: int,
     dhi_addr: int,

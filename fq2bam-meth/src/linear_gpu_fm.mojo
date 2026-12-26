@@ -385,10 +385,42 @@ def _gather_perm_to_mojo_writer(
             writer.write_raw(bam_blob_addr, gout)
 
 
+def _sync_dup_keys_from_packed_bam(
+    paired: Bool,
+    do_markdup: Bool,
+    n: Int,
+    global_base: Int,
+    bam_arena: PythonObject,
+    rec_addr: Int,
+    len_addr: Int,
+    dhi_addr: Int,
+    dlo_addr: Int,
+) raises:
+    """Picard pair keys from arena BAM; sidecars can disagree on some GPU runs."""
+    if not do_markdup or not paired or n <= 0:
+        return
+    var skip = _env_str("METHYLGRAPHER_SKIP_DUP_KEY_SYNC", "0").lower()
+    if skip == "1" or skip == "true" or skip == "yes" or skip == "on":
+        return
+    var bam_mod = Python.import_module("bam_emit")
+    _ = bam_mod.sync_dup_keys_from_arena(
+        bam_arena,
+        n,
+        global_base,
+        rec_addr,
+        len_addr,
+        dhi_addr,
+        dlo_addr,
+        paired=True,
+    )
+
+
 def _flush_sorted_bam_run(
     api: String,
     n_tile: Int,
     do_markdup: Bool,
+    paired: Bool,
+    n_total_for_keys: Int,
     bam_arena: PythonObject,
     run_store: PythonObject,
     coord_addr: Int,
@@ -406,6 +438,17 @@ def _flush_sorted_bam_run(
 ) raises:
     if n_tile <= 0:
         return
+    _sync_dup_keys_from_packed_bam(
+        paired,
+        do_markdup,
+        n_tile,
+        n_total_for_keys,
+        bam_arena,
+        rec_addr,
+        len_addr,
+        dhi_addr,
+        dlo_addr,
+    )
     _ = gpu_sort_markdup(
         api,
         n_tile,
@@ -486,6 +529,8 @@ def _maybe_flush_tile(
         api,
         n_reads,
         do_markdup,
+        paired,
+        n_total,
         bam_arena,
         run_store,
         coord_addr,
@@ -3697,6 +3742,8 @@ def map_fastq_fm_gpu(
                         api,
                         n_reads,
                         do_markdup,
+                        paired,
+                        n_total,
                         bam_arena,
                         bam_runs,
                         Int(h_coord.unsafe_ptr()),
@@ -3720,6 +3767,17 @@ def map_fastq_fm_gpu(
                 bam_w.close()
             else:
                 if n_reads > 0:
+                    _sync_dup_keys_from_packed_bam(
+                        paired,
+                        do_markdup,
+                        n_reads,
+                        n_total,
+                        bam_arena,
+                        Int(h_rec.unsafe_ptr()),
+                        Int(h_len.unsafe_ptr()),
+                        Int(h_dhi.unsafe_ptr()),
+                        Int(h_dlo.unsafe_ptr()),
+                    )
                     n_dups = gpu_sort_markdup(
                         api,
                         n_reads,
