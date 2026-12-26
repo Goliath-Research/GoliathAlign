@@ -8,8 +8,32 @@ cd "$ROOT"
 GFA="${GFA:-tests/data/toy.wl.gfa}"
 FQ1="${FQ1:-tests/data/giraffe_fixture/R1.fastq}"
 FQ2="${FQ2:-tests/data/giraffe_fixture/R2.fastq}"
-OUT_DIR="${OUT_DIR:-/tmp/giraffe_bench}"
-mkdir -p "$OUT_DIR"
+
+# Every directory from / down to the parent must be owned by the operator or
+# root and, if others can write it, sticky; otherwise another user could swap
+# the run directory for one they control.
+make_private_run_dir() {
+  local base="$1" prefix="$2" dir uid mode me
+  me="$(id -u)" || return 1
+  mkdir -p -- "$base" || return 1
+  base="$(readlink -f -- "$base")" || return 1
+  dir="$base"
+  while :; do
+    read -r uid mode < <(stat -c '%u %a' -- "$dir") || return 1
+    if [[ "$uid" != "$me" && "$uid" != 0 ]] ||
+      { (( 8#$mode & 8#022 )) && ! (( 8#$mode & 8#1000 )); }; then
+      echo "refusing unsafe output parent $dir (uid $uid, mode $mode)" >&2
+      return 1
+    fi
+    [[ "$dir" == / ]] && break
+    dir="$(dirname -- "$dir")"
+  done
+  mktemp -d -p "$base" "$prefix.XXXXXX"
+}
+
+# Outputs go to a new private directory under OUT_DIR (default $TMPDIR or /tmp).
+OUT_DIR="$(make_private_run_dir "${OUT_DIR:-${TMPDIR:-/tmp}}" giraffe_bench)"
+echo "output dir: $OUT_DIR"
 
 run_mojo() {
   local device="$1"
