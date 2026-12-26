@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from bam_emit import BamArena, BamWriter, _pack_seq, _reg2bin
+from bam_emit import (
+    BamArena,
+    BamWriter,
+    _pack_seq,
+    _reg2bin,
+    unclipped_5prime_0based,
+)
 
 
 def test_pack_seq_and_bin():
@@ -122,7 +128,7 @@ def test_bam_arena_spill_mmap(tmp_path: Path):
     arena = BamArena(spill_dir=tmp_path)
     idx = arena.append_raw(ctypes.addressof(buf), 7)
     assert idx == 0
-    assert (tmp_path / "chunk_000000.bin").is_file()
+    assert (tmp_path / "arena.bin").is_file()
     assert arena.chunk_len(0) == 7
     assert ctypes.string_at(arena.chunk_addr(0), 7) == b"spillok"
     empty = arena.append_raw(0, 0)
@@ -263,6 +269,19 @@ def test_bam_run_store_merge_and_markdup(tmp_path: Path):
     _or_dup_flag_bytes(dup)
     out = b"".join(sink.chunks)
     assert out == recs0[0] + bytes(dup) + recs0[1] + recs1[1]
+
+
+def test_unclipped_5prime_reverse_uses_trailing_soft_clip():
+    pos0 = 1000
+    qlen = 100
+    sl, sr = 10, 5
+    fwd = unclipped_5prime_0based(0, pos0, sl, sr, qlen)
+    rev = unclipped_5prime_0based(16, pos0, sl, sr, qlen)
+    assert fwd == pos0 - sl
+    mid = qlen - sl - sr
+    assert rev == pos0 + mid + sr - 1
+    # Regression: trailing clip on reverse must not use leading clip (sl).
+    assert rev != pos0 + mid + sl - 1
 
 
 def test_markdup_runs_requires_globally_unique_pair_ids():

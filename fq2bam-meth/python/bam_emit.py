@@ -49,6 +49,23 @@ def _reg2bin(beg: int, end: int) -> int:
     return 0
 
 
+def unclipped_5prime_0based(
+    flag: int, pos0: int, soft_l: int, soft_r: int, qlen: int
+) -> int:
+    """5' unclipped reference coordinate for Picard markdup keys (0-based)."""
+    if flag & 4 or qlen <= 0:
+        return 0
+    sl = max(0, soft_l)
+    sr = max(0, soft_r)
+    if sl + sr >= qlen:
+        sl = 0
+        sr = 0
+    mid = qlen - sl - sr
+    if flag & 16:
+        return pos0 + mid + sr - 1
+    return pos0 - sl
+
+
 def _pack_seq(seq: bytes) -> bytes:
     n = len(seq)
     out = bytearray((n + 1) // 2)

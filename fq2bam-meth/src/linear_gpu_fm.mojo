@@ -21,7 +21,12 @@ from gpu_kernels import (
     probe_device_context,
 )
 from linear_bgzf import MojoBamWriter
-from linear_extend import hit_to_sam_line, pair_hits, LinearHit
+from linear_extend import (
+    fm_is_proper_fr_pair,
+    hit_to_sam_line,
+    pair_hits,
+    LinearHit,
+)
 from linear_fm_index import FmIndex, fm_prefix_from_ref
 from linear_fastq import (
     FastqArena,
@@ -537,8 +542,25 @@ def _unclipped5(flag: Int, pos0: Int, sl: Int, sr: Int, qlen: Int) -> Int:
         srv = 0
     var mid = qlen - slv - srv
     if (flag & 16) != 0:
-        return pos0 + mid + slv - 1
+        # 5' on reverse is the right end on reference (+ trailing soft clip).
+        return pos0 + mid + srv - 1
     return pos0 - slv
+
+
+def _fm_mapq_from_hits(best_nm: Int, second_nm: Int, n_at_best: Int) -> Int:
+    if n_at_best > 1 or (second_nm <= best_nm and second_nm < 9999):
+        return 0
+    if best_nm == 0:
+        return 60
+    if best_nm <= 2:
+        return 40
+    if best_nm <= 5:
+        return 20
+    return 10
+
+
+def _fm_pe_max_insert() raises -> Int:
+    return _env_int("METHYLGRAPHER_FM_MAX_INSERT", 1000)
 
 
 def _coord_key(tid: Int, pos0: Int, orig: Int) -> UInt64:
@@ -683,10 +705,6 @@ def _pack_bam_aln(
         slv = 0
         srv = 0
     var mid = qlen - slv - srv
-    if rev:
-        var tmp_s = slv
-        slv = srv
-        srv = tmp_s
     var n_cigar = 0
     if tid >= 0 and (flag & 4) == 0:
         if slv > 0:
@@ -1005,7 +1023,28 @@ def _emit_bam_from_batch(
             var tlen1 = 0
             var tlen2 = 0
             var qlen2 = Int(orig2_n[unsafe_offset=pj])
-            if tid1 >= 0 and tid2 >= 0 and tid1 == tid2:
+            var max_is = _fm_pe_max_insert()
+            if tid1 >= 0:
+                ntid2 = tid1
+                npos2 = pos1
+            if tid2 >= 0:
+                ntid1 = tid2
+                npos1 = pos2
+            if fm_is_proper_fr_pair(
+                tid1,
+                pos1,
+                fl1,
+                sl1,
+                sr1,
+                qlen1,
+                tid2,
+                pos2,
+                fl2,
+                sl2,
+                sr2,
+                qlen2,
+                max_is,
+            ):
                 fl1 = fl1 | 2
                 fl2 = fl2 | 2
                 ntid1 = tid1
@@ -1022,13 +1061,6 @@ def _emit_bam_from_batch(
                 else:
                     tlen1 = -tl
                     tlen2 = tl
-            else:
-                if tid1 >= 0:
-                    ntid2 = tid1
-                    npos2 = pos1
-                if tid2 >= 0:
-                    ntid1 = tid2
-                    npos1 = pos2
             var q2n = Int(qual2_n[unsafe_offset=pj])
             var n2len = Int(name2_n[unsafe_offset=pj])
             if n_reads + 1 >= meta_cap:
@@ -1505,11 +1537,12 @@ def map_fastq_fm_gpu(
             var L2_4 = l2_4
 
             var best_nm = Int64(9999)
+            var second_nm = Int64(9999)
+            var n_at_best = Int64(0)
             var best_rid = Int64(-1)
             var best_pos = Int64(0)
             var best_sl = Int64(0)
             var best_sr = Int64(0)
-            var best_mq: UInt32 = 0
             var best_flag = Int64(0)
 
             # Unique SMEM: left-extend from each right endpoint until occ==1.
@@ -1978,37 +2011,24 @@ def map_fastq_fm_gpu(
                                             var alen = qlen - sl - sr
                                             if nm <= budget and alen >= 24:
                                                 if nm < best_nm:
+                                                    second_nm = best_nm
                                                     best_nm = nm
+                                                    n_at_best = 1
                                                     best_rid = crid
                                                     best_pos = local + sl
                                                     best_sl = sl
                                                     best_sr = sr
-                                                    var mq: UInt32 = 20
-                                                    if nm == 0:
-                                                        mq = 60
-                                                    best_mq = mq
                                                     best_flag = is_rev * 16
-                                                    if best_nm == 0:
-                                                        out_rid[unsafe_offset=rid] = Int32(
-                                                            best_rid
-                                                        )
-                                                        out_pos[unsafe_offset=rid] = UInt32(
-                                                            best_pos
-                                                        )
-                                                        out_mapq[unsafe_offset=rid] = best_mq
-                                                        out_flag[unsafe_offset=rid] = Int32(
-                                                            best_flag
-                                                        )
-                                                        out_sl[unsafe_offset=rid] = UInt32(
-                                                            best_sl
-                                                        )
-                                                        out_sr[unsafe_offset=rid] = UInt32(
-                                                            best_sr
-                                                        )
-                                                        out_nm[unsafe_offset=rid] = UInt32(
-                                                            best_nm
-                                                        )
-                                                        return
+                                                elif (
+                                                    nm == best_nm
+                                                    and (
+                                                        crid != best_rid
+                                                        or local + sl != best_pos
+                                                    )
+                                                ):
+                                                    n_at_best += 1
+                                                elif nm > best_nm and nm < second_nm:
+                                                    second_nm = nm
                                             elif (
                                                 adj == 0
                                                 and (nm > budget or alen < 24)
@@ -2020,12 +2040,13 @@ def map_fastq_fm_gpu(
                                                     coff, clen, local, 0, qlen, 8, budget,
                                                     ind_cost, ind_local,
                                                 ):
+                                                    second_nm = best_nm
                                                     best_nm = ind_cost
+                                                    n_at_best = 1
                                                     best_rid = crid
                                                     best_pos = ind_local
                                                     best_sl = 0
                                                     best_sr = 0
-                                                    best_mq = 20
                                                     best_flag = is_rev * 16
                                                 elif (
                                                     (sl > 0 or sr > 0)
@@ -2039,25 +2060,126 @@ def map_fastq_fm_gpu(
                                                         coff, clen, local + sl, sl, alen, 4, budget,
                                                         sc_cost, sc_local,
                                                     ):
+                                                        second_nm = best_nm
                                                         best_nm = sc_cost
+                                                        n_at_best = 1
                                                         best_rid = crid
                                                         best_pos = sc_local
                                                         best_sl = sl
                                                         best_sr = sr
-                                                        best_mq = 15
                                                         best_flag = is_rev * 16
                                     adj += 1
                         hi += 1
                 e += seed_stride
 
             if best_rid >= 0:
+                var mq_i = Int64(10)
+                if n_at_best > 1 or (
+                    second_nm <= best_nm and second_nm < Int64(9999)
+                ):
+                    mq_i = 0
+                elif best_nm == 0:
+                    mq_i = 60
+                elif best_nm <= 2:
+                    mq_i = 40
+                elif best_nm <= 5:
+                    mq_i = 20
+                else:
+                    mq_i = 10
                 out_rid[unsafe_offset=rid] = Int32(best_rid)
                 out_pos[unsafe_offset=rid] = UInt32(best_pos)
-                out_mapq[unsafe_offset=rid] = best_mq
+                out_mapq[unsafe_offset=rid] = UInt32(mq_i)
                 out_flag[unsafe_offset=rid] = Int32(best_flag)
                 out_sl[unsafe_offset=rid] = UInt32(best_sl)
                 out_sr[unsafe_offset=rid] = UInt32(best_sr)
                 out_nm[unsafe_offset=rid] = UInt32(best_nm)
+
+        @inline(.always)
+        def _fm_mspan_gpu(qlen: Int64, sl: Int64, sr: Int64) -> Int64:
+            var slv = sl
+            var srv = sr
+            if slv < 0:
+                slv = 0
+            if srv < 0:
+                srv = 0
+            if slv + srv >= qlen:
+                return qlen
+            return qlen - slv - srv
+
+        @inline(.always)
+        def _fm_isize_gpu(
+            pos1: Int64,
+            qlen1: Int64,
+            sl1: Int64,
+            sr1: Int64,
+            pos2: Int64,
+            qlen2: Int64,
+            sl2: Int64,
+            sr2: Int64,
+        ) -> Int64:
+            if pos1 <= pos2:
+                return pos2 + _fm_mspan_gpu(qlen2, sl2, sr2) - pos1
+            return pos1 + _fm_mspan_gpu(qlen1, sl1, sr1) - pos2
+
+        @inline(.always)
+        def _fm_proper_fr_vals_gpu(
+            rid1: Int64,
+            pos1: Int64,
+            fl1: Int64,
+            sl1: Int64,
+            sr1: Int64,
+            qlen1: Int64,
+            rid2: Int64,
+            pos2: Int64,
+            fl2: Int64,
+            sl2: Int64,
+            sr2: Int64,
+            qlen2: Int64,
+            max_insert: Int64,
+        ) -> Bool:
+            if rid1 < 0 or rid2 < 0 or rid1 != rid2:
+                return False
+            if (fl1 & 4) != 0 or (fl2 & 4) != 0:
+                return False
+            var rev1 = (fl1 & 16) != 0
+            var rev2 = (fl2 & 16) != 0
+            var orient_ok = False
+            if (not rev1) and rev2 and pos1 <= pos2:
+                orient_ok = True
+            elif rev1 and (not rev2) and pos2 <= pos1:
+                orient_ok = True
+            if not orient_ok:
+                return False
+            var isz = _fm_isize_gpu(pos1, qlen1, sl1, sr1, pos2, qlen2, sl2, sr2)
+            return isz >= 0 and isz <= max_insert
+
+        @inline(.always)
+        def _fm_proper_fr_idx_gpu(
+            i1: Int64,
+            i2: Int64,
+            max_insert: Int64,
+            out_rid: Pointer[Int32, MutAnyOrigin],
+            out_pos: Pointer[UInt32, MutAnyOrigin],
+            out_flag: Pointer[Int32, MutAnyOrigin],
+            out_sl: Pointer[UInt32, MutAnyOrigin],
+            out_sr: Pointer[UInt32, MutAnyOrigin],
+            read_lens: Pointer[UInt32, MutAnyOrigin],
+        ) -> Bool:
+            return _fm_proper_fr_vals_gpu(
+                Int64(out_rid[unsafe_offset=i1]),
+                Int64(out_pos[unsafe_offset=i1]),
+                Int64(out_flag[unsafe_offset=i1]),
+                Int64(out_sl[unsafe_offset=i1]),
+                Int64(out_sr[unsafe_offset=i1]),
+                Int64(read_lens[unsafe_offset=i1]),
+                Int64(out_rid[unsafe_offset=i2]),
+                Int64(out_pos[unsafe_offset=i2]),
+                Int64(out_flag[unsafe_offset=i2]),
+                Int64(out_sl[unsafe_offset=i2]),
+                Int64(out_sr[unsafe_offset=i2]),
+                Int64(read_lens[unsafe_offset=i2]),
+                max_insert,
+            )
 
         def fm_mate_rescue_kernel(
             pac: Pointer[UInt8, MutAnyOrigin],
@@ -2072,6 +2194,7 @@ def map_fastq_fm_gpu(
             window: Int64,
             max_diff: Int64,
             max_soft: Int64,
+            max_insert: Int64,
             out_rid: Pointer[Int32, MutAnyOrigin],
             out_pos: Pointer[UInt32, MutAnyOrigin],
             out_mapq: Pointer[UInt32, MutAnyOrigin],
@@ -2080,8 +2203,7 @@ def map_fastq_fm_gpu(
             out_sr: Pointer[UInt32, MutAnyOrigin],
             out_nm: Pointer[UInt32, MutAnyOrigin],
         ):
-            # If exactly one mate mapped, gapless-scan ±window on that contig
-            # (prefer opposite strand). 1bp deletion only at the best locus.
+            # Unmapped mate rescue + discordant/improper remaps of the worse hit.
             var pi = Int64(block_idx.x * block_dim.x + thread_idx.x)
             if pi >= n_pairs:
                 return
@@ -2089,13 +2211,40 @@ def map_fastq_fm_gpu(
             var i2 = pi + n_pairs
             var m1 = Int64(out_rid[unsafe_offset=i1]) >= 0
             var m2 = Int64(out_rid[unsafe_offset=i2]) >= 0
-            if m1 == m2:
+            if not m1 and not m2:
                 return
+            var discordant = False
             var src = i1
             var dst = i2
-            if m2:
+            if m1 and m2:
+                if _fm_proper_fr_idx_gpu(
+                    i1,
+                    i2,
+                    max_insert,
+                    out_rid,
+                    out_pos,
+                    out_flag,
+                    out_sl,
+                    out_sr,
+                    read_lens,
+                ):
+                    return
+                discordant = True
+                var nm1 = Int64(out_nm[unsafe_offset=i1])
+                var nm2 = Int64(out_nm[unsafe_offset=i2])
+                if nm1 <= nm2:
+                    src = i1
+                    dst = i2
+                else:
+                    src = i2
+                    dst = i1
+            elif m1:
+                src = i1
+                dst = i2
+            else:
                 src = i2
                 dst = i1
+            var old_dst_nm = Int64(out_nm[unsafe_offset=dst])
             var crid = Int64(out_rid[unsafe_offset=src])
             if crid < 0 or crid >= n_contigs:
                 return
@@ -2262,6 +2411,25 @@ def map_fastq_fm_gpu(
                             best_sr = 0
                     ci += 1
             if best_nm <= budget:
+                if discordant:
+                    if best_nm > old_dst_nm:
+                        return
+                    if not _fm_proper_fr_vals_gpu(
+                        crid,
+                        Int64(out_pos[unsafe_offset=src]),
+                        Int64(out_flag[unsafe_offset=src]),
+                        Int64(out_sl[unsafe_offset=src]),
+                        Int64(out_sr[unsafe_offset=src]),
+                        Int64(read_lens[unsafe_offset=src]),
+                        crid,
+                        best_pos,
+                        best_flag,
+                        best_sl,
+                        best_sr,
+                        qlen,
+                        max_insert,
+                    ):
+                        return
                 var mq: UInt32 = 20
                 if best_nm == 0:
                     mq = 60
@@ -2345,6 +2513,7 @@ def map_fastq_fm_gpu(
         var max_soft = _env_int("METHYLGRAPHER_FM_MAX_SOFT", 20)
         var max_adj = _env_int("METHYLGRAPHER_FM_ADJ", 8)
         var rescue_win = _env_int("METHYLGRAPHER_FM_RESCUE_WIN", 512)
+        var fm_max_insert = _fm_pe_max_insert()
         var paired = fq2.byte_length() > 0
         var emit_bam = _path_is_bam(out_sam)
         var emit_kind = String("sam")
@@ -2431,11 +2600,16 @@ def map_fastq_fm_gpu(
             if bam_cap < 1 << 20:
                 bam_cap = 1 << 20
             bam_blob = ctx.enqueue_create_host_buffer[DType.uint8](bam_cap)
+            var sort_mode = String("oneshot")
+            if use_runs:
+                sort_mode = String("tile-merge")
             print(
                 "MojoLinear GPU-fm native BAM coordinate-sort cap=",
                 meta_cap,
                 " sort_tile=",
                 sort_tile,
+                " sort_mode=",
+                sort_mode,
                 " runs=",
                 use_runs,
                 " markdup=",
@@ -2597,6 +2771,7 @@ def map_fastq_fm_gpu(
             max_soft: Int,
             max_adj: Int,
             rescue_win: Int,
+            max_insert: Int,
             paired: Bool,
         ) raises:
             ctx.enqueue_copy(src_buf=host_bases, dst_buf=dev_bases)
@@ -2663,6 +2838,7 @@ def map_fastq_fm_gpu(
                     Int64(rescue_win),
                     Int64(max_diff),
                     Int64(max_soft),
+                    Int64(max_insert),
                     dev_rid.unsafe_ptr(),
                     dev_pos.unsafe_ptr(),
                     dev_mapq.unsafe_ptr(),
@@ -2829,6 +3005,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
                 else:
@@ -2881,6 +3058,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
             do_fire = False
@@ -3210,6 +3388,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
                 else:
@@ -3262,6 +3441,7 @@ def map_fastq_fm_gpu(
                         max_soft,
                         max_adj,
                         rescue_win,
+                        fm_max_insert,
                         paired,
                     )
 
@@ -3578,6 +3758,9 @@ def map_fastq_fm_gpu(
             var n_run_out = 0
             if use_runs:
                 n_run_out = Int(py=bam_runs.n_runs())
+            var sort_mode_done = String("oneshot")
+            if use_runs:
+                sort_mode_done = String("tile-merge")
             print(
                 "MojoLinear GPU-fm sort_markdup_s=",
                 t_sort,
@@ -3585,6 +3768,8 @@ def map_fastq_fm_gpu(
                 time_mod.perf_counter() - t_g0s,
                 " arena_bytes=",
                 Int(py=bam_arena.nbytes()),
+                " sort_mode=",
+                sort_mode_done,
                 " runs=",
                 n_run_out,
                 " dups_marked=",
