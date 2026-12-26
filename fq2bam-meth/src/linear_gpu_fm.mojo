@@ -2205,7 +2205,10 @@ def map_fastq_fm_gpu(
             out_sr: Pointer[UInt32, MutAnyOrigin],
             out_nm: Pointer[UInt32, MutAnyOrigin],
         ):
-            # Unmapped mate rescue + discordant/improper remaps of the worse hit.
+            # If exactly one mate mapped, gapless-scan ±window on that contig.
+            # Do not remap discordant/improper pairs when both mates are mapped:
+            # synthetic coordinates collapse unrelated pairs into the same Picard
+            # dup keys and over-mark (~1.8× vs Clara fq2bam_meth).
             var pi = Int64(block_idx.x * block_dim.x + thread_idx.x)
             if pi >= n_pairs:
                 return
@@ -2213,40 +2216,13 @@ def map_fastq_fm_gpu(
             var i2 = pi + n_pairs
             var m1 = Int64(out_rid[unsafe_offset=i1]) >= 0
             var m2 = Int64(out_rid[unsafe_offset=i2]) >= 0
-            if not m1 and not m2:
+            if m1 == m2:
                 return
-            var discordant = False
             var src = i1
             var dst = i2
-            if m1 and m2:
-                if _fm_proper_fr_idx_gpu(
-                    i1,
-                    i2,
-                    max_insert,
-                    out_rid,
-                    out_pos,
-                    out_flag,
-                    out_sl,
-                    out_sr,
-                    read_lens,
-                ):
-                    return
-                discordant = True
-                var nm1 = Int64(out_nm[unsafe_offset=i1])
-                var nm2 = Int64(out_nm[unsafe_offset=i2])
-                if nm1 <= nm2:
-                    src = i1
-                    dst = i2
-                else:
-                    src = i2
-                    dst = i1
-            elif m1:
-                src = i1
-                dst = i2
-            else:
+            if m2:
                 src = i2
                 dst = i1
-            var old_dst_nm = Int64(out_nm[unsafe_offset=dst])
             var crid = Int64(out_rid[unsafe_offset=src])
             if crid < 0 or crid >= n_contigs:
                 return
@@ -2413,25 +2389,6 @@ def map_fastq_fm_gpu(
                             best_sr = 0
                     ci += 1
             if best_nm <= budget:
-                if discordant:
-                    if best_nm > old_dst_nm:
-                        return
-                    if not _fm_proper_fr_vals_gpu(
-                        crid,
-                        Int64(out_pos[unsafe_offset=src]),
-                        Int64(out_flag[unsafe_offset=src]),
-                        Int64(out_sl[unsafe_offset=src]),
-                        Int64(out_sr[unsafe_offset=src]),
-                        Int64(read_lens[unsafe_offset=src]),
-                        crid,
-                        best_pos,
-                        best_flag,
-                        best_sl,
-                        best_sr,
-                        qlen,
-                        max_insert,
-                    ):
-                        return
                 var mq: UInt32 = 20
                 if best_nm == 0:
                     mq = 60

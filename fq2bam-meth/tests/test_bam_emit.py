@@ -376,3 +376,112 @@ def test_markdup_runs_requires_globally_unique_pair_ids():
     )
     assert marked_bad == 0
     assert flags_bad[0][0] == 0 and flags_bad[1][0] == 0
+
+
+def test_pack_dup_end_unique_for_grch38_edges():
+    from bam_emit import pack_dup_end, unclipped_5prime_0based
+
+    seen: set[tuple[int, int, int, int]] = set()
+    qlen = 150
+    for tid in (0, 10, 24, 47):
+        for pos in (0, 50_000_000, 150_000_000, 248_955_612):
+            for sl, sr, rev in ((0, 0, False), (10, 5, True), (5, 10, True)):
+                flag = (16 if rev else 0) | 1
+                u5 = unclipped_5prime_0based(flag, pos, sl, sr, qlen)
+                for strand in (0, 1):
+                    k = pack_dup_end(tid, u5, strand)
+                    sig = (tid, u5, strand, k)
+                    assert sig not in seen, (tid, pos, sl, sr, rev, strand)
+                    seen.add(sig)
+
+
+def test_pe_dup_keys_picard_pair_and_fragment():
+    from bam_emit import _DUP_SENTINEL, pe_dup_keys
+
+    qlen = 150
+    # FR pair chr1
+    dhi, dlo = pe_dup_keys(
+        0, 1000, 0, 0, 0, qlen, 0, 1100, 16, 0, 0, qlen, 0
+    )
+    assert dhi != _DUP_SENTINEL and dlo != 0 and dhi != dlo
+    dhi2, dlo2 = pe_dup_keys(
+        0, 1000, 0, 0, 0, qlen, 0, 1100, 16, 0, 0, qlen, 2
+    )
+    assert (dhi, dlo) == (dhi2, dlo2)
+    # Half-mapped: one end only
+    hm_hi, hm_lo = pe_dup_keys(
+        -1, 0, 4, 0, 0, qlen, 0, 5000, 16, 0, 0, qlen, 4
+    )
+    assert hm_lo == 0
+    assert hm_hi == pe_dup_keys(0, 5000, 16, 0, 0, qlen, -1, 0, 4, 0, 0, qlen, 4)[0]
+
+
+def test_discordant_coordinate_collapse_over_marks_regression():
+    """Rescuing discordant mates onto the anchor locus merges unrelated dup groups."""
+    from bam_emit import markdup_from_addrs, pe_dup_keys
+
+    qlen = 150
+    # Two unrelated discordant pairs (different second ends on chr2).
+    k_a = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 1, 2_000_000, 16, 0, 0, qlen, 0)
+    k_b = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 1, 40_000_000, 16, 0, 0, qlen, 4)
+    assert k_a != k_b
+    # After synthetic rescue to the same second-end locus (chr1 near anchor).
+    rescued = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 0, 1_050_000, 16, 0, 0, qlen, 0)
+    rescued_b = pe_dup_keys(0, 1_000_000, 0, 0, 0, qlen, 0, 1_050_000, 16, 0, 0, qlen, 4)
+    assert rescued == rescued_b
+
+    def mark(keys: list[tuple[int, int]], pairs: list[int]) -> int:
+        n = len(pairs)
+        dhi, hia = _u64([k[0] for k in keys])
+        dlo, loa = _u64([k[1] for k in keys])
+        sc, sca = _u32([300] * n)
+        pr, pra = _u32(pairs)
+        isd, ida = _u32([0] * n)
+        return markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
+
+    assert mark([k_a, k_a, k_b, k_b], [0, 0, 2, 2]) == 0
+    assert mark([rescued, rescued, rescued_b, rescued_b], [0, 0, 2, 2]) == 2
+
+
+def test_dup_key_sort_order_matches_gpu_merge_rule():
+    """Host argsort (dhi, dlo, i) matches GPU tile merge comparator."""
+    from bam_emit import markdup_from_addrs
+
+    n = 300
+    rng = __import__("random").Random(42)
+    dhi_v = [rng.randint(1, 10_000) for _ in range(n)]
+    dlo_v = [rng.randint(0, 10_000) for _ in range(n)]
+    pairs = [i // 2 for i in range(n)]
+    scores = [rng.randint(1, 500) for _ in range(n)]
+    dhi, hia = _u64(dhi_v)
+    dlo, loa = _u64(dlo_v)
+    sc, sca = _u32(scores)
+    pr, pra = _u32(pairs)
+    isd_gpu, ida_gpu = _u32([0] * n)
+    isd_ref, ida_ref = _u32([0] * n)
+
+    idx = list(range(n))
+    idx.sort(key=lambda i: (dhi_v[i], dlo_v[i], i))
+    gi = 0
+    while gi < n:
+        o0 = idx[gi]
+        gj = gi + 1
+        while gj < n and dhi_v[idx[gj]] == dhi_v[o0] and dlo_v[idx[gj]] == dlo_v[o0]:
+            gj += 1
+        best_pair = pairs[o0]
+        best_score = scores[o0]
+        for gk in range(gi, gj):
+            ok = idx[gk]
+            if scores[ok] > best_score or (
+                scores[ok] == best_score and pairs[ok] < best_pair
+            ):
+                best_score = scores[ok]
+                best_pair = pairs[ok]
+        for gk in range(gi, gj):
+            ok2 = idx[gk]
+            isd_ref[ok2] = 1 if pairs[ok2] != best_pair else 0
+        gi = gj
+
+    marked = markdup_from_addrs(n, hia, loa, sca, pra, ida_gpu, 0)
+    assert marked == sum(isd_ref)
+    assert list(isd_gpu) == list(isd_ref)

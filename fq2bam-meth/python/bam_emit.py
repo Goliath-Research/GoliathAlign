@@ -66,6 +66,56 @@ def unclipped_5prime_0based(
     return pos0 - sl
 
 
+_DUP_SENTINEL = (1 << 64) - 1
+_DUP_PACK_MASK = 140737488355327  # 2**47 - 1
+
+
+def pack_dup_end(tid: int, u5: int, strand: int) -> int:
+    """One Picard read-end key (matches ``linear_gpu_fm._pack_end``)."""
+    t = tid + 1 if tid >= 0 else 0
+    u = u5 + 1073741824
+    if u < 0:
+        u = 0
+    return (t << 48) | ((strand & 1) << 47) | (u & _DUP_PACK_MASK)
+
+
+def pe_dup_keys(
+    tid1: int,
+    pos1: int,
+    flag1: int,
+    sl1: int,
+    sr1: int,
+    qlen1: int,
+    tid2: int,
+    pos2: int,
+    flag2: int,
+    sl2: int,
+    sr2: int,
+    qlen2: int,
+    rec_index_r1: int,
+) -> tuple[int, int]:
+    """Picard-style (dhi, dlo) for one PE fragment (both mates share the key)."""
+    if tid1 < 0 and tid2 < 0:
+        return _DUP_SENTINEL, rec_index_r1
+    e1 = pack_dup_end(
+        tid1,
+        unclipped_5prime_0based(flag1, pos1, sl1, sr1, qlen1),
+        (flag1 >> 4) & 1,
+    )
+    e2 = pack_dup_end(
+        tid2,
+        unclipped_5prime_0based(flag2, pos2, sl2, sr2, qlen2),
+        (flag2 >> 4) & 1,
+    )
+    if tid1 < 0:
+        return e2, 0
+    if tid2 < 0:
+        return e1, 0
+    if e1 <= e2:
+        return e1, e2
+    return e2, e1
+
+
 def _pack_seq(seq: bytes) -> bytes:
     n = len(seq)
     out = bytearray((n + 1) // 2)
@@ -521,7 +571,6 @@ class BamWriter:
 
 
 _RUN_MAGIC = b"MJRN\x01\x00\x00\x00"
-_DUP_SENTINEL = (1 << 64) - 1
 
 
 def _or_dup_flag_bytes(buf: bytearray, rec_off: int = 0) -> None:
@@ -614,12 +663,10 @@ def markdup_from_addrs(
     is_dup_addr: int,
     dupperm_addr: int = 0,
 ) -> int:
-    """Picard-style PE markdup on one sorted batch (oneshot GPU path).
+    """Picard-style PE markdup on one sorted batch (host reference).
 
-    Uses a host argsort on (dhi, dlo, orig): GPU radix dup-key order can disagree
-    with a correct sort on large n, which over-splits duplicate groups and
-    over-marks (~1.8× Clara on full parabricks_sample). Tile-merge avoids this
-    via ``order_run_perms`` + ``_markdup_runs``.
+    Used by tests and to build ``dupperm`` for tile-merge; oneshot GPU path
+    runs the same rule in ``gpu_sort_markdup`` after dup-key merge sort.
     """
     return _markdup_sorted_indices(
         int(n),
