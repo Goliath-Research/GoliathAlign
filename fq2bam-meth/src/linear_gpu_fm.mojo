@@ -1129,8 +1129,11 @@ def _emit_bam_from_batch(
             if nm_sum > 255:
                 nm_sum = 255
             var pscore = UInt32(((mq1 + mq2) << 8) | (255 - nm_sum))
-            var dhi = ~UInt64(0)
-            var dlo = UInt64(i1)
+            var sentinel = ~UInt64(0)
+            var dhi1 = sentinel
+            var dlo1 = UInt64(n_total + i1)
+            var dhi2 = sentinel
+            var dlo2 = UInt64(n_total + i2)
             if tid1 >= 0 or tid2 >= 0:
                 var e1 = _pack_end(
                     tid1,
@@ -1143,23 +1146,28 @@ def _emit_bam_from_batch(
                     (fl2 >> 4) & 1,
                 )
                 if tid1 < 0:
-                    dhi = e2
-                    dlo = 0
+                    # Picard fragSort: only the mapped mate enters duplicate groups.
+                    dhi2 = e2
+                    dlo2 = 0
                 elif tid2 < 0:
-                    dhi = e1
-                    dlo = 0
+                    dhi1 = e1
+                    dlo1 = 0
                 elif e1 <= e2:
-                    dhi = e1
-                    dlo = e2
+                    dhi1 = e1
+                    dlo1 = e2
+                    dhi2 = e1
+                    dlo2 = e2
                 else:
-                    dhi = e2
-                    dlo = e1
+                    dhi1 = e2
+                    dlo1 = e1
+                    dhi2 = e2
+                    dlo2 = e1
             h_coord[unsafe_offset=i1] = _coord_key(tid1, pos1, i1)
             h_coord[unsafe_offset=i2] = _coord_key(tid2, pos2, i2)
-            h_dhi[unsafe_offset=i1] = dhi
-            h_dhi[unsafe_offset=i2] = dhi
-            h_dlo[unsafe_offset=i1] = dlo
-            h_dlo[unsafe_offset=i2] = dlo
+            h_dhi[unsafe_offset=i1] = dhi1
+            h_dhi[unsafe_offset=i2] = dhi2
+            h_dlo[unsafe_offset=i1] = dlo1
+            h_dlo[unsafe_offset=i2] = dlo2
             h_rec[unsafe_offset=i1] = (UInt64(n_batches) << 32) | UInt64(rec_start1)
             h_rec[unsafe_offset=i2] = (UInt64(n_batches) << 32) | UInt64(rec_start2)
             h_len[unsafe_offset=i1] = UInt32(rec_len1)
