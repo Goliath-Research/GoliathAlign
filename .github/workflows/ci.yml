@@ -94,6 +94,7 @@ jobs:
             fq2bam-meth/tests/test_compare_linear_align_parity.py \
             fq2bam-meth/tests/test_fm_emit_parallel_gil.py \
             fq2bam-meth/tests/test_mojo_linear_pack.py \
+            fq2bam-meth/tests/test_benchmark_wgbs_truth.py \
             methylgrapher/tests/test_align_backends.py \
             methylgrapher/tests/test_align_backends_ready.py \
             giraffe/tests/test_giraffe_gaf_parity.py \

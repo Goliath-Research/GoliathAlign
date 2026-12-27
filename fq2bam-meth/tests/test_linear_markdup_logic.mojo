@@ -2,12 +2,21 @@
 
 from std.collections import List
 from std.memory import Pointer
-from std.sys import exit
+from std.sys import argv, exit
 
+from linear_bgzf import MojoBamWriter
 from linear_gpu_fm import (
+    _compute_unconverted_nm,
+    _fm_align_score,
     _fm_local_clip_scores_from_matches,
     _fm_mapq_from_hits,
+    _fm_mapq_from_scores,
+    _fm_shift_indel_split_host,
+    _indel_pack,
+    _indel_ref_span,
+    _pack_bam_aln,
     _picard_base_qual_score,
+    _unclipped5,
 )
 from linear_gpu_sort import picard_markdup_from_sorted_order
 
@@ -240,8 +249,288 @@ def _test_asap_keepalive_pattern():
         exit(1)
 
 
+def _pack_pac_base(mut pac: List[UInt8], pos: Int, code: Int):
+    var byte_i = pos >> 2
+    var shift = ((~pos) & 3) << 1
+    var mask = ~(3 << shift)
+    pac[byte_i] = UInt8((Int(pac[byte_i]) & mask) | ((code & 3) << shift))
+
+
+def _ascii_2bit_test(b: UInt8) -> Int:
+    if b == 65 or b == 97:
+        return 0
+    if b == 67 or b == 99:
+        return 1
+    if b == 71 or b == 103:
+        return 2
+    return 3
+
+
+def _build_dual_pac(ref_seq: String, mut f_coff: Int, mut r_coff: Int) -> List[UInt8]:
+    var rb = ref_seq.as_bytes()
+    var n = len(rb)
+    f_coff = 0
+    r_coff = n
+    var total_bytes = (2 * n + 3) // 4 + 1
+    var pac = List[UInt8](length=total_bytes, fill=UInt8(0))
+    for i in range(n):
+        var c = _ascii_2bit_test(rb[i])
+        var fc = 3 if c == 1 else c  # C -> T
+        var rc = 0 if c == 2 else c  # G -> A
+        _pack_pac_base(pac, f_coff + i, fc)
+        _pack_pac_base(pac, r_coff + i, rc)
+    _ = ref_seq
+    return pac^
+
+
+def _test_score_ranking_and_mapq():
+    # A 150 bp read with 1 mismatch must beat a spurious 30 bp clipped nm=0 match.
+    var sc_true = _fm_align_score(150, 1, 0, 0, UInt32(0))
+    var sc_spurious = _fm_align_score(30, 0, 60, 60, UInt32(0))
+    if sc_true != 145 or sc_spurious != 20 or not (sc_true > sc_spurious):
+        print("FAIL score rank true=", sc_true, "spurious=", sc_spurious)
+        exit(1)
+
+    # A 150 bp read with a 2 bp deletion (subst_nm=0) must beat a 75 bp clipped hit.
+    var ind_d2 = _indel_pack(2, 2, 75)
+    var sc_del = _fm_align_score(150, 0, 0, 0, ind_d2)
+    var sc_clip75 = _fm_align_score(75, 0, 0, 75, UInt32(0))
+    if sc_del != 142 or sc_clip75 != 70 or not (sc_del > sc_clip75):
+        print("FAIL score del=", sc_del, "clip75=", sc_clip75)
+        exit(1)
+
+    # A 150 bp read with a 2 bp insertion (subst_nm=0): aligned bases = 148, gap pen = 8.
+    var ind_i2 = _indel_pack(1, 2, 75)
+    var sc_ins = _fm_align_score(150, 0, 0, 0, ind_i2)
+    if sc_ins != 140:
+        print("FAIL score ins=", sc_ins)
+        exit(1)
+
+    if _fm_mapq_from_scores(150, -999999, 1, 150, True) != 60:
+        print("FAIL mapq_scores unique")
+        exit(1)
+    if _fm_mapq_from_scores(145, 145, 2, 150, True) != 0:
+        print("FAIL mapq_scores tie")
+        exit(1)
+    if _fm_mapq_from_scores(145, 140, 1, 150, True) != 15:
+        print("FAIL mapq_scores sdiff=5")
+        exit(1)
+    if _fm_mapq_from_scores(145, 125, 1, 150, True) != 60:
+        print("FAIL mapq_scores sdiff=20")
+        exit(1)
+
+
+def _test_indel_split_span_and_unconverted_nm() raises:
+    # Split detection: left matches [0..39], right matches [40..99] -> split=40, subst_nm=0.
+    var ml = List[UInt8](length=100, fill=UInt8(0))
+    var mr = List[UInt8](length=100, fill=UInt8(0))
+    for i in range(40):
+        ml[i] = UInt8(1)
+    for i in range(40, 100):
+        mr[i] = UInt8(1)
+    var sp = 0
+    var snm = 0
+    if not _fm_shift_indel_split_host(ml, mr, sp, snm) or sp != 40 or snm != 0:
+        print("FAIL shift split sp=", sp, "snm=", snm)
+        exit(1)
+    # One extra SNP at position 10 -> subst_nm=1.
+    ml[10] = UInt8(0)
+    if not _fm_shift_indel_split_host(ml, mr, sp, snm) or sp != 40 or snm != 1:
+        print("FAIL shift split snp sp=", sp, "snm=", snm)
+        exit(1)
+
+    # _indel_ref_span and _unclipped5 for gapless, I, D on fwd and rev strands.
+    var ind_i3 = _indel_pack(1, 3, 20)
+    var ind_d4 = _indel_pack(2, 4, 20)
+    if _indel_ref_span(50, 0, 0, UInt32(0)) != 50:
+        print("FAIL span gapless")
+        exit(1)
+    if _indel_ref_span(50, 0, 0, ind_i3) != 47:
+        print("FAIL span ins")
+        exit(1)
+    if _indel_ref_span(50, 0, 0, ind_d4) != 54:
+        print("FAIL span del")
+        exit(1)
+    if _unclipped5(16, 10, 0, 5, 50, ind_d4) != 10 + 49 + 5 - 1:
+        print("FAIL unclipped5 rev del")
+        exit(1)
+    if _unclipped5(16, 10, 0, 5, 50, ind_i3) != 10 + 42 + 5 - 1:
+        print("FAIL unclipped5 rev ins")
+        exit(1)
+
+    # Unconverted-reference NM on dual-strand bwameth C2T/G2A .pac.
+    # 0-based index: 0..39 (40 bp), pos=5 (30 bp window: 5..34)
+    var ref_seq = String("ACGTACGTCCGGTTAAACCGGTTGGCCAACGTACGTACGTACGTACGTAC")
+    var f_coff = 0
+    var r_coff = 0
+    var pac = _build_dual_pac(ref_seq, f_coff, r_coff)
+    var clen = ref_seq.byte_length()
+
+    # Exact forward match at pos=5 (20 bp): ref[5..24] = "CGTCCGGTTAAACCGGTTGG"
+    var q_exact = String("CGTCCGGTTAAACCGGTTGG")
+    var qeb = q_exact.as_bytes()
+    var nm_exact = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, UInt32(0),
+        Int(qeb.unsafe_ptr()), len(qeb),
+    )
+    if nm_exact != 0:
+        print("FAIL nm_exact got=", nm_exact)
+        exit(1)
+
+    # Unmethylated C->T at 2 positions (index 0 'C'->'T', index 3 'C'->'T'):
+    # against unconverted ref, NM MUST be 2 (NOT 0 as against C2T ref!).
+    var q_ct = String("TGTTCGGTTAAACCGGTTGG")
+    var qctb = q_ct.as_bytes()
+    var nm_ct = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, UInt32(0),
+        Int(qctb.unsafe_ptr()), len(qctb),
+    )
+    if nm_ct != 2:
+        print("FAIL nm_ct got=", nm_ct, "want=2")
+        exit(1)
+
+    # 3 bp insertion after base 10: NM must be 3.
+    var q_ins = String("CGTCCGGTTA" + "AAA" + "AACCGGTTGG")
+    var qib = q_ins.as_bytes()
+    var nm_ins = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0,
+        _indel_pack(1, 3, 10), Int(qib.unsafe_ptr()), len(qib),
+    )
+    if nm_ins != 3:
+        print("FAIL nm_ins got=", nm_ins, "want=3")
+        exit(1)
+
+    # 4 bp deletion after base 10 (skips ref[15..18] = "AACC"): NM must be 4.
+    # ref[5..14] = "CGTCCGGTTA", ref[19..28] = "GGTTGGCCAA"
+    var q_del = String("CGTCCGGTTA" + "GGTTGGCCAA")
+    var qdb = q_del.as_bytes()
+    var nm_del = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0,
+        _indel_pack(2, 4, 10), Int(qdb.unsafe_ptr()), len(qdb),
+    )
+    if nm_del != 4:
+        print("FAIL nm_del got=", nm_del, "want=4")
+        exit(1)
+
+    # Soft-clipped flanking bases must NOT affect NM.
+    var q_clip = String("NNNN" + "CGTCCGGTTAAACCGGTTGG" + "TTTT")
+    var qcb = q_clip.as_bytes()
+    var nm_clip = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 4, 4,
+        UInt32(0), Int(qcb.unsafe_ptr()), len(qcb),
+    )
+    if nm_clip != 0:
+        print("FAIL nm_clip got=", nm_clip, "want=0")
+        exit(1)
+
+    # Reverse-strand read: orig_seq is UN-revcomped FASTQ read.
+    # RC("CGTCCGGTTAAACCGGTTGG") = "CCAACCGGTTTAACCGGACG"
+    # Mutate 1 base (G->A on RC read, i.e., C->T on ref): NM must be 1.
+    var q_rev = String("CCAACCGGTTTAACCGGA" + "TA")  # last 2: 'CG'->'TA' (C->T, G->A => 2 diffs)
+    var qrb = q_rev.as_bytes()
+    var nm_rev = _compute_unconverted_nm(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 16, 0, 0,
+        UInt32(0), Int(qrb.unsafe_ptr()), len(qrb),
+    )
+    if nm_rev != 2:
+        print("FAIL nm_rev got=", nm_rev, "want=2")
+        exit(1)
+
+    _ = ref_seq
+    _ = pac^
+
+
+def _write_gatk_test_bam(bam_path: String) raises:
+    var ref_seq = String(
+        "ACGTACGTCCGGTTAAACCGGTTGGCCAACGTACGTACGTACGTACGTAC"
+        + "TTGGCCAACCGGTTAAACCGTAACCGGTTGGCCAACGTACGTACGTACGT"
+    )
+    var f_coff = 0
+    var r_coff = 0
+    var pac = _build_dual_pac(ref_seq, f_coff, r_coff)
+    var clen = ref_seq.byte_length()
+    var sq_names = List[String]()
+    sq_names.append(String("chr1"))
+    var sq_lens = List[Int]()
+    sq_lens.append(clen)
+    var w = MojoBamWriter(
+        bam_path,
+        sq_names,
+        sq_lens,
+        "mojo1",
+        "sample",
+        "lib1",
+        "ILLUMINA",
+        "0.1.0-test",
+        1,
+        "coordinate",
+        1,
+    )
+    var buf = List[UInt8](length=65536, fill=UInt8(0))
+    var bp = buf.unsafe_ptr()
+    var rg = String("mojo1")
+    var rgb = rg.as_bytes()
+    var off = 0
+
+    # Read 1: forward exact + soft clip (2S20M2S) at pos0=5
+    var n1 = String("r_clip")
+    var s1 = String("AACGTCCGGTTAAACCGGTTGGTT")
+    var q1 = String("IIIIIIIIIIIIIIIIIIIIIIII")
+    var n1b = n1.as_bytes(); var s1b = s1.as_bytes(); var q1b = q1.as_bytes()
+    var nm1 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 2, 2, UInt32(0), Int(s1b.unsafe_ptr()), len(s1b))
+    off = _pack_bam_aln(bp, off, 65536, Int(n1b.unsafe_ptr()), len(n1b), 0, 0, 5, 60, 2, 2, Int(s1b.unsafe_ptr()), len(s1b), Int(q1b.unsafe_ptr()), len(q1b), -1, -1, 0, nm1, Int(rgb.unsafe_ptr()), len(rgb), UInt32(0))
+
+    # Read 2: forward with 3I (10M3I10M) at pos0=5
+    var n2 = String("r_ins")
+    var s2 = String("CGTCCGGTTA" + "AAA" + "AACCGGTTGG")
+    var q2 = String("IIIIIIIIIIIIIIIIIIIIIII")
+    var ind2 = _indel_pack(1, 3, 10)
+    var n2b = n2.as_bytes(); var s2b = s2.as_bytes(); var q2b = q2.as_bytes()
+    var nm2 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind2, Int(s2b.unsafe_ptr()), len(s2b))
+    off = _pack_bam_aln(bp, off, 65536, Int(n2b.unsafe_ptr()), len(n2b), 0, 0, 5, 60, 0, 0, Int(s2b.unsafe_ptr()), len(s2b), Int(q2b.unsafe_ptr()), len(q2b), -1, -1, 0, nm2, Int(rgb.unsafe_ptr()), len(rgb), ind2)
+
+    # Read 3: forward with 4D (10M4D10M) at pos0=5
+    var n3 = String("r_del")
+    var s3 = String("CGTCCGGTTA" + "GGTTGGCCAA")
+    var q3 = String("IIIIIIIIIIIIIIIIIIII")
+    var ind3 = _indel_pack(2, 4, 10)
+    var n3b = n3.as_bytes(); var s3b = s3.as_bytes(); var q3b = q3.as_bytes()
+    var nm3 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind3, Int(s3b.unsafe_ptr()), len(s3b))
+    off = _pack_bam_aln(bp, off, 65536, Int(n3b.unsafe_ptr()), len(n3b), 0, 0, 5, 60, 0, 0, Int(s3b.unsafe_ptr()), len(s3b), Int(q3b.unsafe_ptr()), len(q3b), -1, -1, 0, nm3, Int(rgb.unsafe_ptr()), len(rgb), ind3)
+
+    # Read 4: reverse strand exact (pos0=5, 20M, RC of ref[5..24])
+    var n4 = String("r_rev")
+    var s4 = String("CCAACCGGTTTAACCGGACG")
+    var q4 = String("IIIIIIIIIIIIIIIIIIII")
+    var n4b = n4.as_bytes(); var s4b = s4.as_bytes(); var q4b = q4.as_bytes()
+    var nm4 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 16, 0, 0, UInt32(0), Int(s4b.unsafe_ptr()), len(s4b))
+    off = _pack_bam_aln(bp, off, 65536, Int(n4b.unsafe_ptr()), len(n4b), 16, 0, 5, 60, 0, 0, Int(s4b.unsafe_ptr()), len(s4b), Int(q4b.unsafe_ptr()), len(q4b), -1, -1, 0, nm4, Int(rgb.unsafe_ptr()), len(rgb), UInt32(0))
+
+    w.write_raw(Int(bp), off)
+    w.close()
+    _ = buf^
+    _ = pac^
+    _ = rg
+    _ = n1; _ = s1; _ = q1
+    _ = n2; _ = s2; _ = q2
+    _ = n3; _ = s3; _ = q3
+    _ = n4; _ = s4; _ = q4
+    _ = ref_seq
+
+
 def main() raises:
     _test_markdup_logic()
     _test_mapq_and_qual_score()
+    _test_score_ranking_and_mapq()
+    _test_indel_split_span_and_unconverted_nm()
     _test_asap_keepalive_pattern()
+    var args = argv()
+    var i = 1
+    while i + 1 < len(args):
+        if String(args[i]) == "--write-bam":
+            _write_gatk_test_bam(String(args[i + 1]))
+            print("WROTE_BAM", String(args[i + 1]))
+            i += 2
+        else:
+            i += 1
     print("OK linear_markdup_logic")
