@@ -581,15 +581,21 @@ def gpu_sort_markdup(
         )
         if do_markdup and dup_perm_addr == 0:
             var py_fin = Python.import_module("bam_emit")
-            n_marked = Int(
-                py_fin.log_pe_markdup_finalize(
-                    n,
-                    dup_hi_addr,
-                    dup_lo_addr,
-                    pair_addr,
-                    is_dup_addr,
-                )
+            _ = py_fin.log_pe_markdup_finalize(
+                n,
+                dup_hi_addr,
+                dup_lo_addr,
+                pair_addr,
+                is_dup_addr,
             )
+            var dp_dup = Pointer[UInt32, MutAnyOrigin](
+                unsafe_from_address=is_dup_addr
+            )
+            var di = 0
+            while di < n:
+                if dp_dup[unsafe_offset=di] != 0:
+                    n_marked += 1
+                di += 1
         else:
             var di = 0
             while di < n:
