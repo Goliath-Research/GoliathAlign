@@ -691,52 +691,175 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
-def count_pe_mate_dup_key_mismatch(n: int, dhi_addr: int, dlo_addr: int) -> int:
-    """Pairs (by emit index) whose sidecar dup keys differ between mates."""
+def _pe_pair_index(pair: Any, n: int) -> dict[int, list[int]]:
+    by_pair: dict[int, list[int]] = {}
+    for i in range(int(n)):
+        by_pair.setdefault(int(pair[i]), []).append(i)
+    return by_pair
+
+
+def count_pe_mate_dup_key_mismatch(n: int, dhi_addr: int, dlo_addr: int, pair_addr: int) -> int:
+    """Library templates (pair id) whose mates carry different dup keys."""
     n = int(n)
     if n < 2:
         return 0
     dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
     dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
     mismatch = 0
-    i = 0
-    while i + 1 < n:
-        if int(dhi[i]) != int(dhi[i + 1]) or int(dlo[i]) != int(dlo[i + 1]):
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(dhi[a]) != int(dhi[b]) or int(dlo[a]) != int(dlo[b]):
             mismatch += 1
-        i += 2
     return mismatch
+
+
+def _ordered_pair_dup_key(e1: int, e2: int) -> tuple[int, int]:
+    if e1 <= e2:
+        return (e1, e2)
+    return (e2, e1)
+
+
+def prepare_pe_dup_keys_for_markdup(
+    n: int, dhi_addr: int, dlo_addr: int, pair_addr: int
+) -> int:
+    """Unify mate dup keys before GPU or host markdup; log when any change."""
+    changed = unify_pe_dup_keys_by_pair_id(n, dhi_addr, dlo_addr, pair_addr)
+    if changed:
+        print(
+            f"MojoLinear GPU-fm dup_keys_unified={changed} n={int(n)}",
+            flush=True,
+        )
+    return changed
+
+
+def unify_pe_dup_keys_by_pair_id(
+    n: int, dhi_addr: int, dlo_addr: int, pair_addr: int
+) -> int:
+    """Force Picard pair / fragment keys per library template (by global pair id).
+
+    Read ends can carry distinct packed-end keys while still sharing one
+    fragment; markdup must group both mates on the same template key.
+    Returns templates rewritten.
+    """
+    n = int(n)
+    if n <= 0:
+        return 0
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    changed = 0
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(dhi[a]) == _DUP_SENTINEL or int(dhi[b]) == _DUP_SENTINEL:
+            continue
+        if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
+            continue
+        la, lb = int(dlo[a]), int(dlo[b])
+        ha, hb = int(dhi[a]), int(dhi[b])
+        if la == 0 and lb == 0:
+            khi, klo = _ordered_pair_dup_key(ha, hb)
+        elif la == 0:
+            khi, klo = hb, lb
+        elif lb == 0:
+            khi, klo = ha, la
+        else:
+            ka = (ha, la)
+            kb = (hb, lb)
+            khi, klo = ka if ka <= kb else kb
+        dhi[a] = dhi[b] = khi
+        dlo[a] = dlo[b] = klo
+        changed += 1
+    return changed
+
+
+def finalize_pe_dup_flags_after_scan(
+    n: int,
+    dhi_addr: int,
+    dlo_addr: int,
+    pair_addr: int,
+    is_dup_addr: int,
+) -> tuple[int, int]:
+    """Mate consistency after duplicate scan: OR same-key splits, clear orphans.
+
+    Returns ``(marked_records, cleared_orphan_flags)``.
+    """
+    n = int(n)
+    if n <= 0:
+        return (0, 0)
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
+    cleared = 0
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(is_dup[a]) == int(is_dup[b]):
+            continue
+        if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
+            v = int(is_dup[a]) | int(is_dup[b])
+            is_dup[a] = is_dup[b] = v
+            continue
+        if is_dup[a]:
+            cleared += 1
+        if is_dup[b]:
+            cleared += 1
+        is_dup[a] = 0
+        is_dup[b] = 0
+    marked = sum(int(is_dup[i]) for i in range(n))
+    return (marked, cleared)
+
+
+def log_pe_markdup_finalize(
+    n: int,
+    dhi_addr: int,
+    dlo_addr: int,
+    pair_addr: int,
+    is_dup_addr: int,
+) -> int:
+    """After GPU dup scan: mate-consistent finalize and log stats."""
+    n = int(n)
+    marked, reconcile_cleared = finalize_pe_dup_flags_after_scan(
+        n, dhi_addr, dlo_addr, pair_addr, is_dup_addr
+    )
+    mate_key_mismatch = count_pe_mate_dup_key_mismatch(
+        n, dhi_addr, dlo_addr, pair_addr
+    )
+    print(
+        "MojoLinear GPU-fm markdup "
+        f"mate_dup_key_mismatch={mate_key_mismatch} "
+        f"reconcile_cleared={reconcile_cleared} n={n}",
+        flush=True,
+    )
+    return marked
 
 
 def reconcile_pe_duplicate_mate_flags(
     n: int, is_dup_addr: int, pair_addr: int
 ) -> int:
-    """Clear split duplicate flags within a PE library template (pair id).
-
-    Picard marks duplicated pairs with both mates flagged. Independent dup-key
-    groups per read end can mark only one mate; drop those orphan flags.
-    Returns how many duplicate flags were cleared.
-    """
+    """Backward-compatible clear-only reconcile (orphan split flags)."""
     n = int(n)
-    if n <= 0:
-        return 0
     is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
     pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
-    by_pair: dict[int, list[int]] = {}
-    for i in range(n):
-        pid = int(pair[i])
-        by_pair.setdefault(pid, []).append(i)
     cleared = 0
-    for idxs in by_pair.values():
+    for idxs in _pe_pair_index(pair, n).values():
         if len(idxs) != 2:
             continue
         a, b = idxs[0], idxs[1]
-        if int(is_dup[a]) != int(is_dup[b]):
-            if is_dup[a]:
-                cleared += 1
-            if is_dup[b]:
-                cleared += 1
-            is_dup[a] = 0
-            is_dup[b] = 0
+        if int(is_dup[a]) == int(is_dup[b]):
+            continue
+        if is_dup[a]:
+            cleared += 1
+        if is_dup[b]:
+            cleared += 1
+        is_dup[a] = 0
+        is_dup[b] = 0
     return cleared
 
 
@@ -753,10 +876,12 @@ def markdup_from_addrs(
 ) -> int:
     """Picard-style PE markdup on one sorted batch (host reference).
 
-    Oneshot FM runs this after GPU coordinate sort (dup keys unchanged).
-    ``pe_reconcile`` enforces both mates of a pair share the duplicate flag.
+    Unifies template dup keys across mates, then marks losing *pair ids* inside
+    each dup-key group (not losing read rows only). Optional finalize pass
+    ORs same-key mate splits and clears orphan end-only flags.
     """
     n = int(n)
+    keys_unified = unify_pe_dup_keys_by_pair_id(n, dhi_addr, dlo_addr, pair_addr)
     is_dup = (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr))
     marked = _markdup_sorted_indices(
         n,
@@ -773,13 +898,15 @@ def markdup_from_addrs(
     )
     reconcile_cleared = 0
     if pe_reconcile and n > 0:
-        reconcile_cleared = reconcile_pe_duplicate_mate_flags(
-            n, is_dup_addr, pair_addr
+        marked, reconcile_cleared = finalize_pe_dup_flags_after_scan(
+            n, dhi_addr, dlo_addr, pair_addr, is_dup_addr
         )
-        marked = sum(int(is_dup[i]) for i in range(n))
-    mate_key_mismatch = count_pe_mate_dup_key_mismatch(n, dhi_addr, dlo_addr)
+    mate_key_mismatch = count_pe_mate_dup_key_mismatch(
+        n, dhi_addr, dlo_addr, pair_addr
+    )
     print(
         "MojoLinear GPU-fm markdup "
+        f"dup_keys_unified={keys_unified} "
         f"mate_dup_key_mismatch={mate_key_mismatch} "
         f"reconcile_cleared={reconcile_cleared} n={n}",
         flush=True,
@@ -796,39 +923,60 @@ def _markdup_sorted_indices(
     is_dup: Any,
     dupperm: Any | None,
 ) -> int:
+    """Sort by dup key; mark all reads of losing library templates in each group."""
     idx = list(range(n))
     idx.sort(key=lambda i: (dhi[i], dlo[i], i))
     if dupperm is not None:
         for j, i in enumerate(idx):
             dupperm[j] = i
-    marked = 0
+    by_pair = _pe_pair_index(pair, n)
+
+    def mates_share_key(i: int) -> bool:
+        idxs = by_pair[int(pair[i])]
+        if len(idxs) != 2:
+            return False
+        a, b = idxs[0], idxs[1]
+        return int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b])
+
+    loser_pids: set[int] = set()
+    orphan_losers: set[int] = set()
     gi = 0
     while gi < n:
         o0 = idx[gi]
         if dhi[o0] == _DUP_SENTINEL:
-            is_dup[o0] = 0
             gi += 1
             continue
         gj = gi + 1
         while gj < n and dhi[idx[gj]] == dhi[o0] and dlo[idx[gj]] == dlo[o0]:
             gj += 1
-        best_pair = pair[o0]
-        best_score = score[o0]
+        best_pair = int(pair[o0])
+        best_score = int(score[o0])
         for gk in range(gi, gj):
             ok = idx[gk]
-            sc = score[ok]
-            pid = pair[ok]
+            sc = int(score[ok])
+            pid = int(pair[ok])
             if sc > best_score or (sc == best_score and pid < best_pair):
                 best_score = sc
                 best_pair = pid
         for gk in range(gi, gj):
             ok2 = idx[gk]
-            if pair[ok2] != best_pair:
-                is_dup[ok2] = 1
-                marked += 1
+            pid = int(pair[ok2])
+            if pid == best_pair:
+                continue
+            if mates_share_key(ok2):
+                loser_pids.add(pid)
             else:
-                is_dup[ok2] = 0
+                orphan_losers.add(ok2)
         gi = gj
+
+    marked = 0
+    for i in range(n):
+        pid = int(pair[i])
+        if pid in loser_pids or i in orphan_losers:
+            is_dup[i] = 1
+            marked += 1
+        else:
+            is_dup[i] = 0
     return marked
 
 

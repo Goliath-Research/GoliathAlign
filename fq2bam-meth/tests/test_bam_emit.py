@@ -347,6 +347,22 @@ def test_reconcile_clears_split_mate_duplicate_flags():
     _ = pr
 
 
+def test_unify_keys_mark_both_mates_as_pair_template_loser():
+    """Fragment-end keys on mates collapse before markdup; both mates flagged."""
+    from bam_emit import markdup_from_addrs
+
+    dhi, hia = _u64([100, 200, 100, 200])
+    dlo, loa = _u64([0, 0, 0, 0])
+    sc, sca = _u32([10, 10, 5, 5])
+    pr, pra = _u32([1, 1, 0, 0])
+    isd, ida = _u32([0, 0, 0, 0])
+    marked = markdup_from_addrs(4, hia, loa, sca, pra, ida, 0)
+    assert marked == 2
+    # Higher score is the keeper; pair id 1 wins, pair id 0 is the template loser.
+    assert list(isd) == [0, 0, 1, 1]
+    _ = (dhi, dlo, sc, pr)
+
+
 def test_markdup_runs_requires_globally_unique_pair_ids():
     """Tile-local pair IDs (same pid in two runs) must not keep both duplicates.
 
