@@ -803,7 +803,11 @@ def reconcile_pe_duplicate_mate_flags_scratch(
     mdhi: Any,
     mdlo: Any,
 ) -> int:
-    """Mate consistency: OR when scratch canonical keys match; else clear orphans."""
+    """Mate consistency: OR when scratch canonical keys match; else clear orphans.
+
+    Never clears legitimate single-mate duplicate flags on half-mapped pairs
+    where one mate is unmapped (``_DUP_SENTINEL``).
+    """
     n = int(n)
     is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
     pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
@@ -812,6 +816,8 @@ def reconcile_pe_duplicate_mate_flags_scratch(
         if len(idxs) != 2:
             continue
         a, b = idxs[0], idxs[1]
+        if int(mdhi[a]) == _DUP_SENTINEL or int(mdhi[b]) == _DUP_SENTINEL:
+            continue
         if int(is_dup[a]) == int(is_dup[b]):
             continue
         if int(mdhi[a]) == int(mdhi[b]) and int(mdlo[a]) == int(mdlo[b]):
@@ -908,6 +914,7 @@ def _markdup_sorted_indices(
 
     loser_pids: set[int] = set()
     orphan_losers: set[int] = set()
+    singleton_winner: dict[int, int] = {}
     gi = 0
     while gi < n:
         o0 = idx[gi]
@@ -919,13 +926,20 @@ def _markdup_sorted_indices(
             gj += 1
         best_pair = int(pair[o0])
         best_score = int(score[o0])
+        best_orig = int(o0)
         for gk in range(gi, gj):
             ok = idx[gk]
             sc = int(score[ok])
             pid = int(pair[ok])
-            if sc > best_score or (sc == best_score and pid < best_pair):
+            if (
+                sc > best_score
+                or (sc == best_score and pid < best_pair)
+                or (sc == best_score and pid == best_pair and int(ok) < best_orig)
+            ):
                 best_score = sc
                 best_pair = pid
+                best_orig = int(ok)
+        is_frag = int(dlo[o0]) == 0
         for gk in range(gi, gj):
             ok2 = idx[gk]
             pid = int(pair[ok2])
@@ -935,7 +949,24 @@ def _markdup_sorted_indices(
                 loser_pids.add(pid)
             else:
                 orphan_losers.add(ok2)
+        if is_frag:
+            singleton_winner[int(dhi[o0])] = best_orig
         gi = gj
+
+    # Picard rule: a both-mapped pair beats any singleton/fragment sharing either end.
+    if singleton_winner:
+        for i in range(n):
+            hi = int(dhi[i])
+            lo = int(dlo[i])
+            if hi != _DUP_SENTINEL and lo != 0:
+                w = singleton_winner.get(hi, -1)
+                if w >= 0:
+                    orphan_losers.add(w)
+                    singleton_winner[hi] = -1
+                w2 = singleton_winner.get(lo, -1)
+                if w2 >= 0:
+                    orphan_losers.add(w2)
+                    singleton_winner[lo] = -1
 
     marked = 0
     for i in range(n):
@@ -1158,6 +1189,11 @@ def _reconcile_pe_dup_run_flags(
         if len(slots) != 2:
             continue
         (r0, i0), (r1, i1) = slots
+        if (
+            int(loaded[r0][0].dhi[i0]) == _DUP_SENTINEL
+            or int(loaded[r1][0].dhi[i1]) == _DUP_SENTINEL
+        ):
+            continue
         if flags[r0][i0] != flags[r1][i1]:
             if flags[r0][i0]:
                 cleared += 1
@@ -1187,6 +1223,7 @@ def _markdup_runs(
     pending: list[tuple[int, int]] = []  # (rid, orig)
     cur_hi = 0
     cur_lo = 0
+    singleton_winner: dict[int, tuple[int, int]] = {}
 
     def flush_group() -> None:
         nonlocal marked
@@ -1199,17 +1236,26 @@ def _markdup_runs(
             return
         best_pair = k0.pair[orig0]
         best_score = k0.score[orig0]
+        best_slot = (rid0, orig0)
         for rid, orig in pending:
             k = loaded[rid][0]
             sc = k.score[orig]
             pid = k.pair[orig]
-            if sc > best_score or (sc == best_score and pid < best_pair):
+            if (
+                sc > best_score
+                or (sc == best_score and pid < best_pair)
+                or (sc == best_score and pid == best_pair and (rid, orig) < best_slot)
+            ):
                 best_score = sc
                 best_pair = pid
+                best_slot = (rid, orig)
+        is_frag = int(k0.dlo[orig0]) == 0
         for rid, orig in pending:
             if loaded[rid][0].pair[orig] != best_pair:
                 flags[rid][orig] = 1
                 marked += 1
+        if is_frag:
+            singleton_winner[int(k0.dhi[orig0])] = best_slot
         pending.clear()
 
     while heap:
@@ -1226,6 +1272,28 @@ def _markdup_runs(
             norig = keys.dupperm[i]
             heapq.heappush(heap, (keys.dhi[norig], keys.dlo[norig], norig, rid, i))
     flush_group()
+
+    # Picard rule: a both-mapped pair beats any singleton/fragment sharing either end.
+    if singleton_winner:
+        for rid, (keys, _bam) in enumerate(loaded):
+            for i in range(keys.n):
+                hi = int(keys.dhi[i])
+                lo = int(keys.dlo[i])
+                if hi != _DUP_SENTINEL and lo != 0:
+                    slot = singleton_winner.get(hi)
+                    if slot is not None:
+                        wr, wo = slot
+                        if flags[wr][wo] == 0:
+                            flags[wr][wo] = 1
+                            marked += 1
+                        singleton_winner.pop(hi, None)
+                    slot2 = singleton_winner.get(lo)
+                    if slot2 is not None:
+                        wr2, wo2 = slot2
+                        if flags[wr2][wo2] == 0:
+                            flags[wr2][wo2] = 1
+                            marked += 1
+                        singleton_winner.pop(lo, None)
     return marked
 
 

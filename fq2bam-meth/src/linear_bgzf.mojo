@@ -65,6 +65,8 @@ def _c_fopen_wb(path: String) raises -> Int:
     mc[0] = UInt8(119)  # 'w'
     mc[1] = UInt8(98)   # 'b'
     var fp = external_call["fopen", Int](pc.unsafe_ptr(), mc.unsafe_ptr())
+    _ = pc^
+    _ = mc^
     if fp == 0:
         raise AlignIoError("fopen", path, "failed to open for binary write").to_error()
     return fp
@@ -153,6 +155,8 @@ def _compress_bgzf_chunk(
             ),
             count=raw_len,
         )
+    _ = zbuf^
+    _ = zlen^
     _put_u32_le(out_block, 18 + raw_len, UInt32(crc & 0xFFFFFFFF))
     _put_u32_le(out_block, 22 + raw_len, UInt32(src_len & 0xFFFFFFFF))
 

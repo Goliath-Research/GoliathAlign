@@ -514,3 +514,60 @@ def test_dup_key_sort_order_matches_gpu_merge_rule():
     marked = markdup_from_addrs(n, hia, loa, sca, pra, ida_gpu, 0)
     assert marked == sum(isd_ref)
     assert list(isd_gpu) == list(isd_ref)
+
+
+def test_singleton_vs_pair_picard_rule_and_half_mapped_preserved():
+    """Picard: both-mapped pair beats any singleton sharing dhi or dlo.
+
+    Half-mapped single-mate duplicate flags must NOT be cleared by reconcile.
+    """
+    import array
+    from types import SimpleNamespace
+
+    from bam_emit import (
+        _DUP_SENTINEL,
+        _markdup_runs,
+        _reconcile_pe_dup_run_flags,
+        markdup_from_addrs,
+    )
+
+    # 8 records:
+    #   0,1: pair 0 (both mapped, key (100,200), score 500) -> winner
+    #   2:   pair 1 mapped mate (singleton, key (100,0), score 900) -> dup (matches dhi)
+    #   3:   pair 1 unmapped mate (sentinel, 3) -> unmarked
+    #   4:   pair 2 mapped mate (singleton, key (200,0), score 900) -> dup (matches dlo)
+    #   5:   pair 2 unmapped mate (sentinel, 5) -> unmarked
+    #   6:   pair 3 mapped mate (singleton, key (777,0), score 400) -> winner
+    #   7:   pair 4 mapped mate (singleton, key (777,0), score 300) -> dup
+    dhi_v = [100, 100, 100, _DUP_SENTINEL, 200, _DUP_SENTINEL, 777, 777]
+    dlo_v = [200, 200, 0, 3, 0, 5, 0, 0]
+    sc_v = [500, 500, 900, 0, 900, 0, 400, 300]
+    pr_v = [0, 0, 1, 1, 2, 2, 3, 4]
+    n = len(dhi_v)
+
+    dhi, hia = _u64(dhi_v)
+    dlo, loa = _u64(dlo_v)
+    sc, sca = _u32(sc_v)
+    pr, pra = _u32(pr_v)
+    isd, ida = _u32([0] * n)
+
+    marked = markdup_from_addrs(n, hia, loa, sca, pra, ida, 0)
+    assert marked == 3
+    assert list(isd) == [0, 0, 1, 0, 1, 0, 0, 1]
+
+    idx = list(range(n))
+    idx.sort(key=lambda i: (dhi_v[i], dlo_v[i], i))
+    keys = SimpleNamespace(
+        n=n,
+        dhi=array.array("Q", dhi_v),
+        dlo=array.array("Q", dlo_v),
+        score=array.array("I", sc_v),
+        pair=array.array("I", pr_v),
+        dupperm=array.array("I", idx),
+    )
+    flags = [array.array("B", [0] * n)]
+    marked_runs = _markdup_runs([(keys, Path("."))], flags)
+    marked_runs = _reconcile_pe_dup_run_flags([(keys, Path("."))], flags)
+    assert marked_runs == marked
+    assert list(flags[0]) == list(isd)
+    _ = (dhi, dlo, sc, pr)
