@@ -750,49 +750,30 @@ def _picard_template_markdup_key(
     return None
 
 
+def _pair_markdup_group_key(
+    ha: int, la: int, hb: int, lb: int
+) -> tuple[int, int] | None:
+    """One markdup group key for a library template (mates only, never global).
+
+    Picard template merge when ends match; otherwise the lexicographically smaller
+    mate tuple so both reads share one dup-key group without cross-pair collapse.
+    """
+    pk = _picard_template_markdup_key(ha, la, hb, lb)
+    if pk is not None:
+        return pk
+    if ha == _DUP_SENTINEL or hb == _DUP_SENTINEL:
+        return None
+    ka = (ha, la)
+    kb = (hb, lb)
+    return ka if ka <= kb else kb
+
+
 def _apply_template_key_to_mates(
     dhi: Any, dlo: Any, a: int, b: int, key: tuple[int, int]
 ) -> None:
     khi, klo = key
     dhi[a] = dhi[b] = khi
     dlo[a] = dlo[b] = klo
-
-
-def canonicalize_markdup_keys_inplace(
-    n: int, dhi_addr: int, dlo_addr: int, pair_addr: int
-) -> int:
-    """Rewrite mate sidecar keys to a shared Picard template key before markdup."""
-    n = int(n)
-    if n <= 0:
-        return 0
-    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
-    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
-    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
-    changed = 0
-    for idxs in _pe_pair_index(pair, n).values():
-        if len(idxs) != 2:
-            continue
-        a, b = idxs[0], idxs[1]
-        key = _picard_template_markdup_key(
-            int(dhi[a]), int(dlo[a]), int(dhi[b]), int(dlo[b])
-        )
-        if key is None:
-            continue
-        if (
-            int(dhi[a]) == key[0]
-            and int(dlo[a]) == key[1]
-            and int(dhi[b]) == key[0]
-            and int(dlo[b]) == key[1]
-        ):
-            continue
-        _apply_template_key_to_mates(dhi, dlo, a, b, key)
-        changed += 1
-    if changed:
-        print(
-            f"MojoLinear GPU-fm markdup_keys_canonical={changed} n={n}",
-            flush=True,
-        )
-    return changed
 
 
 def _build_markdup_scratch_keys(
@@ -815,7 +796,7 @@ def _build_markdup_scratch_keys(
         if len(idxs) != 2:
             continue
         a, b = idxs[0], idxs[1]
-        key = _picard_template_markdup_key(
+        key = _pair_markdup_group_key(
             int(mdhi[a]), int(mdlo[a]), int(mdhi[b]), int(mdlo[b])
         )
         if key is None:
@@ -889,28 +870,6 @@ def finalize_gpu_pe_dup_flags(
     return marked, cleared
 
 
-def log_gpu_markdup_finalize(
-    n: int,
-    is_dup_addr: int,
-    pair_addr: int,
-    dhi_addr: int,
-    dlo_addr: int,
-) -> int:
-    marked, reconcile_cleared = finalize_gpu_pe_dup_flags(
-        n, is_dup_addr, pair_addr, dhi_addr, dlo_addr
-    )
-    mate_key_mismatch = count_pe_mate_dup_key_mismatch(
-        n, dhi_addr, dlo_addr, pair_addr
-    )
-    print(
-        "MojoLinear GPU-fm markdup "
-        f"mate_dup_key_mismatch={mate_key_mismatch} "
-        f"reconcile_cleared={reconcile_cleared} n={n}",
-        flush=True,
-    )
-    return marked
-
-
 def markdup_from_addrs(
     n: int,
     dhi_addr: int,
@@ -924,9 +883,9 @@ def markdup_from_addrs(
 ) -> int:
     """Picard-style PE markdup on one sorted batch (host reference).
 
-    Uses scratch canonical dup keys (half-mapped / fragment mates only), marks
-    losing library templates per group, then clears orphan end-only duplicate
-    flags. Sidecar dup keys in the arena are not rewritten.
+    Dup-key sort uses scratch keys with one group key per mate pair (never
+    rewrites emit sidecars). Pair-template losers, then mate finalize on
+    scratch keys. Sidecar arrays are untouched.
     """
     n = int(n)
     dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
@@ -969,6 +928,21 @@ def markdup_from_addrs(
     return marked
 
 
+def _dup_key_sort_order(n: int, dhi: Any, dlo: Any) -> Any:
+    """Return indices sorting by (dhi, dlo, orig_index)."""
+    n = int(n)
+    try:
+        import numpy as np
+
+        hi = np.frombuffer(dhi, dtype=np.uint64, count=n)
+        lo = np.frombuffer(dlo, dtype=np.uint64, count=n)
+        return np.lexsort((np.arange(n, dtype=np.uint64), lo, hi))
+    except (ImportError, TypeError, ValueError):
+        idx = list(range(n))
+        idx.sort(key=lambda i: (dhi[i], dlo[i], i))
+        return idx
+
+
 def _markdup_sorted_indices(
     n: int,
     dhi: Any,
@@ -979,11 +953,15 @@ def _markdup_sorted_indices(
     dupperm: Any | None,
 ) -> int:
     """Sort by dup key; mark all reads of losing library templates in each group."""
-    idx = list(range(n))
-    idx.sort(key=lambda i: (dhi[i], dlo[i], i))
+    idx = _dup_key_sort_order(n, dhi, dlo)
+    use_numpy = not isinstance(idx, list)
     if dupperm is not None:
-        for j, i in enumerate(idx):
-            dupperm[j] = i
+        if use_numpy:
+            for j in range(int(n)):
+                dupperm[j] = int(idx[j])
+        else:
+            for j, i in enumerate(idx):
+                dupperm[j] = i
     by_pair = _pe_pair_index(pair, n)
 
     def mates_share_key(i: int) -> bool:
@@ -995,26 +973,30 @@ def _markdup_sorted_indices(
 
     loser_pids: set[int] = set()
     orphan_losers: set[int] = set()
+    n_i = int(n)
     gi = 0
-    while gi < n:
-        o0 = idx[gi]
+    while gi < n_i:
+        o0 = int(idx[gi]) if use_numpy else idx[gi]
         if dhi[o0] == _DUP_SENTINEL:
             gi += 1
             continue
         gj = gi + 1
-        while gj < n and dhi[idx[gj]] == dhi[o0] and dlo[idx[gj]] == dlo[o0]:
+        while gj < n_i:
+            oj = int(idx[gj]) if use_numpy else idx[gj]
+            if dhi[oj] != dhi[o0] or dlo[oj] != dlo[o0]:
+                break
             gj += 1
         best_pair = int(pair[o0])
         best_score = int(score[o0])
         for gk in range(gi, gj):
-            ok = idx[gk]
+            ok = int(idx[gk]) if use_numpy else idx[gk]
             sc = int(score[ok])
             pid = int(pair[ok])
             if sc > best_score or (sc == best_score and pid < best_pair):
                 best_score = sc
                 best_pair = pid
         for gk in range(gi, gj):
-            ok2 = idx[gk]
+            ok2 = int(idx[gk]) if use_numpy else idx[gk]
             pid = int(pair[ok2])
             if pid == best_pair:
                 continue

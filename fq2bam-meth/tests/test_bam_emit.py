@@ -347,6 +347,24 @@ def test_reconcile_clears_split_mate_duplicate_flags():
     _ = pr
 
 
+def test_pair_group_key_unifies_mates_on_scratch_only():
+    from bam_emit import _build_markdup_scratch_keys, _pair_markdup_group_key
+
+    e1, e2, e3, e4 = 10, 20, 30, 40
+    dhi_arr = [e1, e2, e3, e4]
+    dlo_arr = [e2, e1, e4, e3]
+    dhi, _hia = _u64(dhi_arr)
+    dlo, _loa = _u64(dlo_arr)
+    pr, pra = _u32([0, 0, 1, 1])
+    gk = _pair_markdup_group_key(e1, e2, e2, e1)
+    assert gk == (e1, e2)
+    mdhi, mdlo, changed = _build_markdup_scratch_keys(4, dhi, dlo, pr)
+    assert changed == 2
+    assert int(mdhi[0]) == int(mdhi[1]) == gk[0]
+    assert int(mdlo[0]) == int(mdlo[1]) == gk[1]
+    _ = (dlo, pr, mdlo)
+
+
 def test_template_key_merges_swapped_mate_pair_keys():
     from bam_emit import _picard_template_markdup_key, markdup_from_addrs
 
