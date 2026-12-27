@@ -691,6 +691,185 @@ def _read_bam_rec(fh) -> bytes | None:
     return hdr + body
 
 
+def _pe_pair_index(pair: Any, n: int) -> dict[int, list[int]]:
+    by_pair: dict[int, list[int]] = {}
+    for i in range(int(n)):
+        by_pair.setdefault(int(pair[i]), []).append(i)
+    return by_pair
+
+
+def count_pe_mate_dup_key_mismatch(n: int, dhi_addr: int, dlo_addr: int, pair_addr: int) -> int:
+    """Library templates (pair id) whose mates carry different dup keys."""
+    n = int(n)
+    if n < 2:
+        return 0
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    mismatch = 0
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(dhi[a]) != int(dhi[b]) or int(dlo[a]) != int(dlo[b]):
+            mismatch += 1
+    return mismatch
+
+
+def _ordered_pair_dup_key(e1: int, e2: int) -> tuple[int, int]:
+    if e1 <= e2:
+        return (e1, e2)
+    return (e2, e1)
+
+
+def _picard_template_markdup_key(
+    ha: int, la: int, hb: int, lb: int
+) -> tuple[int, int] | None:
+    """One Picard pair/fragment template key for both mates (markdup grouping).
+
+    Merges strand-split or swapped mate sidecar keys when they describe the same
+    fragment ends. Returns None when mates carry unrelated templates (no merge).
+    """
+    if ha == _DUP_SENTINEL or hb == _DUP_SENTINEL:
+        return None
+    if ha == hb and la == lb:
+        return (ha, la)
+    if la == 0 and lb == 0:
+        return _ordered_pair_dup_key(ha, hb)
+    if la == 0:
+        return (hb, lb)
+    if lb == 0:
+        return (ha, la)
+    ends = {ha, la, hb, lb}
+    if len(ends) == 2:
+        u = sorted(ends)
+        return (u[0], u[1])
+    if len(ends) == 3:
+        u = sorted(ends)
+        return (u[0], u[-1])
+    return None
+
+
+def _pair_markdup_group_key(
+    ha: int, la: int, hb: int, lb: int
+) -> tuple[int, int] | None:
+    """One markdup group key for a library template (mates only, never global).
+
+    Picard template merge when ends match; otherwise the lexicographically smaller
+    mate tuple so both reads share one dup-key group without cross-pair collapse.
+    """
+    pk = _picard_template_markdup_key(ha, la, hb, lb)
+    if pk is not None:
+        return pk
+    if ha == _DUP_SENTINEL or hb == _DUP_SENTINEL:
+        return None
+    ka = (ha, la)
+    kb = (hb, lb)
+    return ka if ka <= kb else kb
+
+
+def _apply_template_key_to_mates(
+    dhi: Any, dlo: Any, a: int, b: int, key: tuple[int, int]
+) -> None:
+    khi, klo = key
+    dhi[a] = dhi[b] = khi
+    dlo[a] = dlo[b] = klo
+
+
+def _build_markdup_scratch_keys(
+    n: int,
+    dhi: Any,
+    dlo: Any,
+    pair: Any,
+) -> tuple[Any, Any, int]:
+    """Copy sidecar keys, then apply template canonicalization on the copy."""
+    mdhi = (ctypes.c_uint64 * int(n))()
+    mdlo = (ctypes.c_uint64 * int(n))()
+    for i in range(int(n)):
+        mdhi[i] = int(dhi[i])
+        mdlo[i] = int(dlo[i])
+    mpair = (ctypes.c_uint32 * int(n))()
+    for i in range(int(n)):
+        mpair[i] = int(pair[i])
+    changed = 0
+    for idxs in _pe_pair_index(mpair, int(n)).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        key = _pair_markdup_group_key(
+            int(mdhi[a]), int(mdlo[a]), int(mdhi[b]), int(mdlo[b])
+        )
+        if key is None:
+            continue
+        if (
+            int(mdhi[a]) == key[0]
+            and int(mdlo[a]) == key[1]
+            and int(mdhi[b]) == key[0]
+            and int(mdlo[b]) == key[1]
+        ):
+            continue
+        _apply_template_key_to_mates(mdhi, mdlo, a, b, key)
+        changed += 1
+    return mdhi, mdlo, changed
+
+
+def reconcile_pe_duplicate_mate_flags(
+    n: int, is_dup_addr: int, pair_addr: int
+) -> int:
+    """Clear-only reconcile (orphan split flags)."""
+    n = int(n)
+    is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    cleared = 0
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(is_dup[a]) == int(is_dup[b]):
+            continue
+        if is_dup[a]:
+            cleared += 1
+        if is_dup[b]:
+            cleared += 1
+        is_dup[a] = 0
+        is_dup[b] = 0
+    return cleared
+
+
+def finalize_gpu_pe_dup_flags(
+    n: int,
+    is_dup_addr: int,
+    pair_addr: int,
+    dhi_addr: int,
+    dlo_addr: int,
+) -> tuple[int, int]:
+    """After GPU dup scan: OR same-template splits, clear orphan end-only flags."""
+    n = int(n)
+    is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    cleared = 0
+    for idxs in _pe_pair_index(pair, n).values():
+        if len(idxs) != 2:
+            continue
+        a, b = idxs[0], idxs[1]
+        if int(is_dup[a]) == int(is_dup[b]):
+            continue
+        if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
+            v = int(is_dup[a]) | int(is_dup[b])
+            is_dup[a] = is_dup[b] = v
+            continue
+        if is_dup[a]:
+            cleared += 1
+        if is_dup[b]:
+            cleared += 1
+        is_dup[a] = 0
+        is_dup[b] = 0
+    marked = sum(int(is_dup[i]) for i in range(n))
+    return marked, cleared
+
+
 def markdup_from_addrs(
     n: int,
     dhi_addr: int,
@@ -699,25 +878,69 @@ def markdup_from_addrs(
     pair_addr: int,
     is_dup_addr: int,
     dupperm_addr: int = 0,
+    *,
+    pe_reconcile: bool = True,
 ) -> int:
     """Picard-style PE markdup on one sorted batch (host reference).
 
-    Used by tests and to build ``dupperm`` for tile-merge; oneshot GPU path
-    runs the same rule in ``gpu_sort_markdup`` after dup-key merge sort.
+    Dup-key sort uses scratch keys with one group key per mate pair (never
+    rewrites emit sidecars). Pair-template losers, then mate finalize on
+    scratch keys. Sidecar arrays are untouched.
     """
-    return _markdup_sorted_indices(
-        int(n),
-        (ctypes.c_uint64 * int(n)).from_address(int(dhi_addr)),
-        (ctypes.c_uint64 * int(n)).from_address(int(dlo_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(score_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(pair_addr)),
-        (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr)),
+    n = int(n)
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    mdhi, mdlo, keys_canonical = _build_markdup_scratch_keys(n, dhi, dlo, pair)
+    is_dup = (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr))
+    marked = _markdup_sorted_indices(
+        n,
+        mdhi,
+        mdlo,
+        (ctypes.c_uint32 * n).from_address(int(score_addr)),
+        pair,
+        is_dup,
         (
-            (ctypes.c_uint32 * int(n)).from_address(int(dupperm_addr))
+            (ctypes.c_uint32 * n).from_address(int(dupperm_addr))
             if dupperm_addr
             else None
         ),
     )
+    reconcile_cleared = 0
+    if pe_reconcile and n > 0:
+        marked, reconcile_cleared = finalize_gpu_pe_dup_flags(
+            n,
+            is_dup_addr,
+            pair_addr,
+            ctypes.addressof(mdhi),
+            ctypes.addressof(mdlo),
+        )
+    mate_key_mismatch = count_pe_mate_dup_key_mismatch(
+        n, dhi_addr, dlo_addr, pair_addr
+    )
+    print(
+        "MojoLinear GPU-fm markdup "
+        f"markdup_keys_canonical={keys_canonical} "
+        f"mate_dup_key_mismatch={mate_key_mismatch} "
+        f"reconcile_cleared={reconcile_cleared} n={n}",
+        flush=True,
+    )
+    return marked
+
+
+def _dup_key_sort_order(n: int, dhi: Any, dlo: Any) -> Any:
+    """Return indices sorting by (dhi, dlo, orig_index)."""
+    n = int(n)
+    try:
+        import numpy as np
+
+        hi = np.frombuffer(dhi, dtype=np.uint64, count=n)
+        lo = np.frombuffer(dlo, dtype=np.uint64, count=n)
+        return np.lexsort((np.arange(n, dtype=np.uint64), lo, hi))
+    except (ImportError, TypeError, ValueError):
+        idx = list(range(n))
+        idx.sort(key=lambda i: (dhi[i], dlo[i], i))
+        return idx
 
 
 def _markdup_sorted_indices(
@@ -729,39 +952,68 @@ def _markdup_sorted_indices(
     is_dup: Any,
     dupperm: Any | None,
 ) -> int:
-    idx = list(range(n))
-    idx.sort(key=lambda i: (dhi[i], dlo[i], i))
+    """Sort by dup key; mark all reads of losing library templates in each group."""
+    idx = _dup_key_sort_order(n, dhi, dlo)
+    use_numpy = not isinstance(idx, list)
     if dupperm is not None:
-        for j, i in enumerate(idx):
-            dupperm[j] = i
-    marked = 0
+        if use_numpy:
+            for j in range(int(n)):
+                dupperm[j] = int(idx[j])
+        else:
+            for j, i in enumerate(idx):
+                dupperm[j] = i
+    by_pair = _pe_pair_index(pair, n)
+
+    def mates_share_key(i: int) -> bool:
+        idxs = by_pair[int(pair[i])]
+        if len(idxs) != 2:
+            return False
+        a, b = idxs[0], idxs[1]
+        return int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b])
+
+    loser_pids: set[int] = set()
+    orphan_losers: set[int] = set()
+    n_i = int(n)
     gi = 0
-    while gi < n:
-        o0 = idx[gi]
+    while gi < n_i:
+        o0 = int(idx[gi]) if use_numpy else idx[gi]
         if dhi[o0] == _DUP_SENTINEL:
-            is_dup[o0] = 0
             gi += 1
             continue
         gj = gi + 1
-        while gj < n and dhi[idx[gj]] == dhi[o0] and dlo[idx[gj]] == dlo[o0]:
+        while gj < n_i:
+            oj = int(idx[gj]) if use_numpy else idx[gj]
+            if dhi[oj] != dhi[o0] or dlo[oj] != dlo[o0]:
+                break
             gj += 1
-        best_pair = pair[o0]
-        best_score = score[o0]
+        best_pair = int(pair[o0])
+        best_score = int(score[o0])
         for gk in range(gi, gj):
-            ok = idx[gk]
-            sc = score[ok]
-            pid = pair[ok]
+            ok = int(idx[gk]) if use_numpy else idx[gk]
+            sc = int(score[ok])
+            pid = int(pair[ok])
             if sc > best_score or (sc == best_score and pid < best_pair):
                 best_score = sc
                 best_pair = pid
         for gk in range(gi, gj):
-            ok2 = idx[gk]
-            if pair[ok2] != best_pair:
-                is_dup[ok2] = 1
-                marked += 1
+            ok2 = int(idx[gk]) if use_numpy else idx[gk]
+            pid = int(pair[ok2])
+            if pid == best_pair:
+                continue
+            if mates_share_key(ok2):
+                loser_pids.add(pid)
             else:
-                is_dup[ok2] = 0
+                orphan_losers.add(ok2)
         gi = gj
+
+    marked = 0
+    for i in range(n):
+        pid = int(pair[i])
+        if pid in loser_pids or i in orphan_losers:
+            is_dup[i] = 1
+            marked += 1
+        else:
+            is_dup[i] = 0
     return marked
 
 
@@ -914,6 +1166,7 @@ class BamRunStore:
         ]
         if do_markdup:
             dups_marked = _markdup_runs(loaded, flags)
+            dups_marked = _reconcile_pe_dup_run_flags(loaded, flags)
         heap: list[tuple[tuple[int, int], int, int]] = []
         fhs: list[BinaryIO] = []
         heads: list[bytes | None] = []
@@ -957,6 +1210,36 @@ class _DupRunKeys(Protocol):
 
 class _BamSink(Protocol):
     def write_bytes(self, data: bytes | bytearray | memoryview) -> None: ...
+
+
+def _reconcile_pe_dup_run_flags(
+    loaded: Sequence[tuple[_DupRunKeys, Path]],
+    flags: list[array.array],
+) -> int:
+    """Align duplicate flags by global pair id across SSD merge tiles."""
+    by_pair: dict[int, list[tuple[int, int]]] = {}
+    for rid, (keys, _bam) in enumerate(loaded):
+        for i in range(keys.n):
+            pid = int(keys.pair[i])
+            by_pair.setdefault(pid, []).append((rid, i))
+    cleared = 0
+    for slots in by_pair.values():
+        if len(slots) != 2:
+            continue
+        (r0, i0), (r1, i1) = slots
+        if flags[r0][i0] != flags[r1][i1]:
+            if flags[r0][i0]:
+                cleared += 1
+            if flags[r1][i1]:
+                cleared += 1
+            flags[r0][i0] = 0
+            flags[r1][i1] = 0
+    marked = 0
+    for flags_run in flags:
+        for v in flags_run:
+            marked += int(v)
+    _ = cleared
+    return marked
 
 
 def _markdup_runs(
