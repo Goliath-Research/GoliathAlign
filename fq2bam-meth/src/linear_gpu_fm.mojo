@@ -991,6 +991,35 @@ def _is_amb_hole(
     return global_pos < amb_off[idx] + amb_len[idx]
 
 
+@inline(.always)
+def _amb_first_overlap_idx(
+    r_lo: Int,
+    r_hi: Int,
+    amb_off: List[Int],
+    amb_len: List[Int],
+    beg: Int,
+    end: Int,
+) -> Int:
+    """Return index of first .amb hole overlapping [r_lo, r_hi), or -1 if none."""
+    if beg >= end or r_hi <= r_lo:
+        return -1
+    var lo = beg
+    var hi = end
+    while lo < hi:
+        var mid = (lo + hi) // 2
+        if amb_off[mid] <= r_lo:
+            lo = mid + 1
+        else:
+            hi = mid
+    var idx = lo - 1
+    if idx >= beg and amb_off[idx] + amb_len[idx] > r_lo:
+        return idx
+    idx = lo
+    if idx < end and amb_off[idx] < r_hi:
+        return idx
+    return -1
+
+
 def _clamp_hit_to_contig(
     clen: Int,
     mut pos0: Int,
@@ -1060,9 +1089,63 @@ def _compute_unconverted_nm_amb(
         (kind == 1 and d >= 1 and split >= 1 and split + d < mid)
         or (kind == 2 and d >= 1 and split >= 1 and split < mid)
     )
+    var rspan_amb = _indel_ref_span(qlen, slv, srv, indel_spec if use_indel else UInt32(0))
+    var first_amb = _amb_first_overlap_idx(
+        f_coff + pos0,
+        f_coff + pos0 + rspan_amb,
+        amb_off,
+        amb_len,
+        amb_beg,
+        amb_end,
+    )
     var nm = 0
     var qp = slv
     var rp = pos0
+    if first_amb < 0:
+        if use_indel:
+            var k = 0
+            while k < split:
+                var src_i = (qlen - 1 - qp) if rev else qp
+                var qb = _ascii_to_2bit(seq[unsafe_offset=src_i])
+                if rev and qb <= 3:
+                    qb = 3 - qb
+                if rp < 0 or rp >= clen or _pac_unconverted_base(pac, f_coff, r_coff, rp) != qb:
+                    nm += 1
+                qp += 1
+                rp += 1
+                k += 1
+            nm += d
+            var tail_m: Int
+            if kind == 1:
+                qp += d
+                tail_m = mid - split - d
+            else:
+                rp += d
+                tail_m = mid - split
+            var t = 0
+            while t < tail_m:
+                var src_t = (qlen - 1 - qp) if rev else qp
+                var qbt = _ascii_to_2bit(seq[unsafe_offset=src_t])
+                if rev and qbt <= 3:
+                    qbt = 3 - qbt
+                if rp < 0 or rp >= clen or _pac_unconverted_base(pac, f_coff, r_coff, rp) != qbt:
+                    nm += 1
+                qp += 1
+                rp += 1
+                t += 1
+        else:
+            var m = 0
+            while m < mid:
+                var src_m = (qlen - 1 - qp) if rev else qp
+                var qbm = _ascii_to_2bit(seq[unsafe_offset=src_m])
+                if rev and qbm <= 3:
+                    qbm = 3 - qbm
+                if rp < 0 or rp >= clen or _pac_unconverted_base(pac, f_coff, r_coff, rp) != qbm:
+                    nm += 1
+                qp += 1
+                rp += 1
+                m += 1
+        return nm
     if use_indel:
         var k = 0
         while k < split:
@@ -1075,7 +1158,7 @@ def _compute_unconverted_nm_amb(
             else:
                 var ref_b = (
                     4
-                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, amb_beg, amb_end)
+                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, first_amb, amb_end)
                     else _pac_unconverted_base(pac, f_coff, r_coff, rp)
                 )
                 if ref_b != qb:
@@ -1102,7 +1185,7 @@ def _compute_unconverted_nm_amb(
             else:
                 var ref_bt = (
                     4
-                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, amb_beg, amb_end)
+                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, first_amb, amb_end)
                     else _pac_unconverted_base(pac, f_coff, r_coff, rp)
                 )
                 if ref_bt != qbt:
@@ -1122,7 +1205,7 @@ def _compute_unconverted_nm_amb(
             else:
                 var ref_bm = (
                     4
-                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, amb_beg, amb_end)
+                    if _is_amb_hole(f_coff + rp, amb_off, amb_len, first_amb, amb_end)
                     else _pac_unconverted_base(pac, f_coff, r_coff, rp)
                 )
                 if ref_bm != qbm:
@@ -1211,6 +1294,63 @@ def _reg2bin(beg: Int, end: Int) -> Int:
     if (beg >> 26) == (e >> 26):
         return 1 + (beg >> 26)
     return 0
+
+
+@inline(.always)
+def _bam_aln_size(
+    name_len: Int,
+    qlen: Int,
+    flag: Int,
+    tid: Int,
+    sl: Int,
+    sr: Int,
+    indel_spec: UInt32,
+    nm: Int,
+    rg_n: Int,
+) -> Int:
+    """Exact byte count (4 + block_size) written by _pack_bam_aln."""
+    var is_mapped = tid >= 0 and (flag & 4) == 0
+    var slv = sl
+    var srv = sr
+    if slv < 0:
+        slv = 0
+    if srv < 0:
+        srv = 0
+    if slv + srv >= qlen:
+        slv = 0
+        srv = 0
+    var mid = qlen - slv - srv
+    var kind = Int(indel_spec >> 24)
+    var d = Int((indel_spec >> 16) & 255)
+    var split = Int(indel_spec & 65535)
+    var use_indel = (
+        is_mapped
+        and (
+            (kind == 1 and d >= 1 and split >= 1 and split + d < mid)
+            or (kind == 2 and d >= 1 and split >= 1 and split < mid)
+        )
+    )
+    var n_cigar = 0
+    if is_mapped:
+        if slv > 0:
+            n_cigar += 1
+        if use_indel:
+            n_cigar += 3
+        elif mid > 0:
+            n_cigar += 1
+        if srv > 0:
+            n_cigar += 1
+    var l_qname = name_len + 1
+    var seq_packed_n = (qlen + 1) // 2
+    var nmv = nm
+    if nmv < 0:
+        nmv = 0
+    var nm_tag_n = 0
+    if is_mapped:
+        nm_tag_n = 4 if nmv <= 255 else 7
+    var tags_n = 3 + rg_n + 1 + nm_tag_n
+    var block = 32 + l_qname + 4 * n_cigar + seq_packed_n + qlen + tags_n
+    return 4 + block
 
 
 def _pack_bam_aln(
@@ -1852,6 +1992,448 @@ def _emit_bam_from_batch(
     return off
 
 
+def _emit_prep_slice(
+    n1: Int,
+    s_w: Int,
+    e_w: Int,
+    rid_addr: Int,
+    pos_addr: Int,
+    flag_addr: Int,
+    sl_addr: Int,
+    sr_addr: Int,
+    nm_addr: Int,
+    indel_addr: Int,
+    pac_addr: Int,
+    tid_f_coff: List[Int],
+    tid_r_coff: List[Int],
+    tid_clen: List[Int],
+    amb_off: List[Int],
+    amb_len: List[Int],
+    tid_amb_beg: List[Int],
+    tid_amb_end: List[Int],
+    n1_name_n: Int,
+    n1_orig_a: Int,
+    n1_orig_n: Int,
+    n2_name_n: Int,
+    n2_orig_a: Int,
+    n2_orig_n: Int,
+    rid_to_tid: List[Int],
+    rg_n: Int,
+) -> Tuple[Int, Int]:
+    """Clamp hits, compute unconverted NM, and return exact (bytes, mapped) for paired slice [s_w, e_w)."""
+    var host_rid = _i32_at(rid_addr)
+    var host_pos = _u32_at(pos_addr)
+    var host_flag = _i32_at(flag_addr)
+    var host_sl = _u32_at(sl_addr)
+    var host_sr = _u32_at(sr_addr)
+    var host_nm = _u32_at(nm_addr)
+    var host_indel = _u32_at(indel_addr)
+    var name1_n = _u32_at(n1_name_n)
+    var orig1_a = _u64_at(n1_orig_a)
+    var orig1_n = _u32_at(n1_orig_n)
+    var name2_n = _u32_at(n2_name_n)
+    var orig2_a = _u64_at(n2_orig_a)
+    var orig2_n = _u32_at(n2_orig_n)
+    var bytes_tot = 0
+    var mapped_tot = 0
+    var pj = s_w
+    while pj < e_w:
+        var rid1 = Int(host_rid[unsafe_offset=pj])
+        var pos1 = Int(host_pos[unsafe_offset=pj])
+        var fl1 = Int(host_flag[unsafe_offset=pj]) | 1 | 64
+        var sl1 = Int(host_sl[unsafe_offset=pj])
+        var sr1 = Int(host_sr[unsafe_offset=pj])
+        var nm1 = Int(host_nm[unsafe_offset=pj])
+        var ind1 = host_indel[unsafe_offset=pj]
+        var tid1 = -1
+        if rid1 >= 0 and rid1 < len(rid_to_tid):
+            tid1 = rid_to_tid[rid1]
+        else:
+            fl1 = fl1 | 4
+        var qlen1 = Int(orig1_n[unsafe_offset=pj])
+        var n1len = Int(name1_n[unsafe_offset=pj])
+        if tid1 >= 0 and (fl1 & 4) == 0 and tid1 < len(tid_clen):
+            if not _clamp_hit_to_contig(tid_clen[tid1], pos1, sl1, sr1, qlen1, ind1):
+                tid1 = -1
+                rid1 = -1
+                fl1 = fl1 | 4
+        var nm1_bam = nm1
+        if tid1 >= 0 and (fl1 & 4) == 0 and pac_addr != 0 and tid1 < len(tid_f_coff):
+            nm1_bam = _compute_unconverted_nm_amb(
+                pac_addr,
+                tid_f_coff[tid1],
+                tid_r_coff[tid1],
+                tid_clen[tid1],
+                pos1,
+                fl1,
+                sl1,
+                sr1,
+                ind1,
+                Int(orig1_a[unsafe_offset=pj]),
+                qlen1,
+                amb_off,
+                amb_len,
+                tid_amb_beg[tid1],
+                tid_amb_end[tid1],
+            )
+        host_rid[unsafe_offset=pj] = Int32(rid1)
+        host_pos[unsafe_offset=pj] = UInt32(pos1)
+        host_sl[unsafe_offset=pj] = UInt32(sl1)
+        host_sr[unsafe_offset=pj] = UInt32(sr1)
+        host_nm[unsafe_offset=pj] = UInt32(nm1_bam)
+        host_indel[unsafe_offset=pj] = ind1
+        bytes_tot += _bam_aln_size(n1len, qlen1, fl1, tid1, sl1, sr1, ind1, nm1_bam, rg_n)
+        if tid1 >= 0:
+            mapped_tot += 1
+
+        var r2i = n1 + pj
+        var rid2 = Int(host_rid[unsafe_offset=r2i])
+        var pos2 = Int(host_pos[unsafe_offset=r2i])
+        var fl2 = Int(host_flag[unsafe_offset=r2i]) | 1 | 128
+        var sl2 = Int(host_sl[unsafe_offset=r2i])
+        var sr2 = Int(host_sr[unsafe_offset=r2i])
+        var nm2 = Int(host_nm[unsafe_offset=r2i])
+        var ind2 = host_indel[unsafe_offset=r2i]
+        var tid2 = -1
+        if rid2 >= 0 and rid2 < len(rid_to_tid):
+            tid2 = rid_to_tid[rid2]
+        else:
+            fl2 = fl2 | 4
+        var qlen2 = Int(orig2_n[unsafe_offset=pj])
+        var n2len = Int(name2_n[unsafe_offset=pj])
+        if tid2 >= 0 and (fl2 & 4) == 0 and tid2 < len(tid_clen):
+            if not _clamp_hit_to_contig(tid_clen[tid2], pos2, sl2, sr2, qlen2, ind2):
+                tid2 = -1
+                rid2 = -1
+                fl2 = fl2 | 4
+        var nm2_bam = nm2
+        if tid2 >= 0 and (fl2 & 4) == 0 and pac_addr != 0 and tid2 < len(tid_f_coff):
+            nm2_bam = _compute_unconverted_nm_amb(
+                pac_addr,
+                tid_f_coff[tid2],
+                tid_r_coff[tid2],
+                tid_clen[tid2],
+                pos2,
+                fl2,
+                sl2,
+                sr2,
+                ind2,
+                Int(orig2_a[unsafe_offset=pj]),
+                qlen2,
+                amb_off,
+                amb_len,
+                tid_amb_beg[tid2],
+                tid_amb_end[tid2],
+            )
+        host_rid[unsafe_offset=r2i] = Int32(rid2)
+        host_pos[unsafe_offset=r2i] = UInt32(pos2)
+        host_sl[unsafe_offset=r2i] = UInt32(sl2)
+        host_sr[unsafe_offset=r2i] = UInt32(sr2)
+        host_nm[unsafe_offset=r2i] = UInt32(nm2_bam)
+        host_indel[unsafe_offset=r2i] = ind2
+        bytes_tot += _bam_aln_size(n2len, qlen2, fl2, tid2, sl2, sr2, ind2, nm2_bam, rg_n)
+        if tid2 >= 0:
+            mapped_tot += 1
+        pj += 1
+    return (bytes_tot, mapped_tot)
+
+
+def _emit_pack_slice(
+    n1: Int,
+    s_w: Int,
+    e_w: Int,
+    off_start: Int,
+    expected_bytes: Int,
+    rid_addr: Int,
+    pos_addr: Int,
+    mapq_addr: Int,
+    flag_addr: Int,
+    sl_addr: Int,
+    sr_addr: Int,
+    nm_addr: Int,
+    indel_addr: Int,
+    n1_name_a: Int,
+    n1_name_n: Int,
+    n1_orig_a: Int,
+    n1_orig_n: Int,
+    n1_qual_a: Int,
+    n1_qual_n: Int,
+    n2_name_a: Int,
+    n2_name_n: Int,
+    n2_orig_a: Int,
+    n2_orig_n: Int,
+    n2_qual_a: Int,
+    n2_qual_n: Int,
+    bam_p: Pointer[UInt8, MutAnyOrigin],
+    bam_cap: Int,
+    rid_to_tid: List[Int],
+    rg_addr: Int,
+    rg_n: Int,
+    coord_addr: Int,
+    dhi_addr: Int,
+    dlo_addr: Int,
+    rec_addr: Int,
+    len_addr: Int,
+    score_addr: Int,
+    pair_addr: Int,
+    fm_max_insert: Int,
+    base_reads: Int,
+    n_batches: Int,
+    n_total: Int,
+) raises:
+    """Pack prepped paired slice [s_w, e_w) into disjoint bam_p and metadata ranges."""
+    var host_rid = _i32_at(rid_addr)
+    var host_pos = _u32_at(pos_addr)
+    var host_mapq = _u32_at(mapq_addr)
+    var host_flag = _i32_at(flag_addr)
+    var host_sl = _u32_at(sl_addr)
+    var host_sr = _u32_at(sr_addr)
+    var host_nm = _u32_at(nm_addr)
+    var host_indel = _u32_at(indel_addr)
+    var name1_a = _u64_at(n1_name_a)
+    var name1_n = _u32_at(n1_name_n)
+    var orig1_a = _u64_at(n1_orig_a)
+    var orig1_n = _u32_at(n1_orig_n)
+    var qual1_a = _u64_at(n1_qual_a)
+    var qual1_n = _u32_at(n1_qual_n)
+    var name2_a = _u64_at(n2_name_a)
+    var name2_n = _u32_at(n2_name_n)
+    var orig2_a = _u64_at(n2_orig_a)
+    var orig2_n = _u32_at(n2_orig_n)
+    var qual2_a = _u64_at(n2_qual_a)
+    var qual2_n = _u32_at(n2_qual_n)
+    var h_coord = _u64_at(coord_addr)
+    var h_dhi = _u64_at(dhi_addr)
+    var h_dlo = _u64_at(dlo_addr)
+    var h_rec = _u64_at(rec_addr)
+    var h_len = _u32_at(len_addr)
+    var h_score = _u32_at(score_addr)
+    var h_pair = _u32_at(pair_addr)
+    var off = off_start
+    var sentinel = ~UInt64(0)
+    var pj = s_w
+    while pj < e_w:
+        var rid1 = Int(host_rid[unsafe_offset=pj])
+        var pos1 = Int(host_pos[unsafe_offset=pj])
+        var mq1 = Int(host_mapq[unsafe_offset=pj])
+        var fl1 = Int(host_flag[unsafe_offset=pj]) | 1 | 64
+        var sl1 = Int(host_sl[unsafe_offset=pj])
+        var sr1 = Int(host_sr[unsafe_offset=pj])
+        var nm1_bam = Int(host_nm[unsafe_offset=pj])
+        var ind1 = host_indel[unsafe_offset=pj]
+        var tid1 = -1
+        if rid1 >= 0 and rid1 < len(rid_to_tid):
+            tid1 = rid_to_tid[rid1]
+        else:
+            fl1 = fl1 | 4
+        var qlen1 = Int(orig1_n[unsafe_offset=pj])
+        var q1n = Int(qual1_n[unsafe_offset=pj])
+        var n1len = Int(name1_n[unsafe_offset=pj])
+
+        var r2i = n1 + pj
+        var rid2 = Int(host_rid[unsafe_offset=r2i])
+        var pos2 = Int(host_pos[unsafe_offset=r2i])
+        var mq2 = Int(host_mapq[unsafe_offset=r2i])
+        var fl2 = Int(host_flag[unsafe_offset=r2i]) | 1 | 128
+        var sl2 = Int(host_sl[unsafe_offset=r2i])
+        var sr2 = Int(host_sr[unsafe_offset=r2i])
+        var nm2_bam = Int(host_nm[unsafe_offset=r2i])
+        var ind2 = host_indel[unsafe_offset=r2i]
+        var tid2 = -1
+        if rid2 >= 0 and rid2 < len(rid_to_tid):
+            tid2 = rid_to_tid[rid2]
+        else:
+            fl2 = fl2 | 4
+        var qlen2 = Int(orig2_n[unsafe_offset=pj])
+        var q2n = Int(qual2_n[unsafe_offset=pj])
+        var n2len = Int(name2_n[unsafe_offset=pj])
+
+        if tid1 < 0:
+            fl2 = fl2 | 8
+        if tid2 < 0:
+            fl1 = fl1 | 8
+        if (fl2 & 16) != 0 and (fl2 & 4) == 0:
+            fl1 = fl1 | 32
+        if (fl1 & 16) != 0 and (fl1 & 4) == 0:
+            fl2 = fl2 | 32
+        var ntid1 = -1
+        var npos1 = -1
+        var ntid2 = -1
+        var npos2 = -1
+        var tlen1 = 0
+        var tlen2 = 0
+        var rspan1 = _indel_ref_span(qlen1, sl1, sr1, ind1)
+        var rspan2 = _indel_ref_span(qlen2, sl2, sr2, ind2)
+        if tid1 >= 0:
+            ntid2 = tid1
+            npos2 = pos1
+        if tid2 >= 0:
+            ntid1 = tid2
+            npos1 = pos2
+        if fm_is_proper_fr_pair(
+            tid1,
+            pos1,
+            fl1,
+            sl1,
+            sr1,
+            qlen1,
+            tid2,
+            pos2,
+            fl2,
+            sl2,
+            sr2,
+            qlen2,
+            fm_max_insert,
+        ):
+            fl1 = fl1 | 2
+            fl2 = fl2 | 2
+            ntid1 = tid1
+            ntid2 = tid2
+            npos1 = pos2
+            npos2 = pos1
+            var left = pos1 if pos1 <= pos2 else pos2
+            var e1_end = pos1 + rspan1
+            var e2_end = pos2 + rspan2
+            var right = e1_end if e1_end >= e2_end else e2_end
+            var tl = right - left
+            if pos1 < pos2 or (pos1 == pos2 and (fl1 & 16) == 0):
+                tlen1 = tl
+                tlen2 = -tl
+            else:
+                tlen1 = -tl
+                tlen2 = tl
+
+        var rec_start1 = off
+        off = _pack_bam_aln(
+            bam_p,
+            off,
+            bam_cap,
+            Int(name1_a[unsafe_offset=pj]),
+            n1len,
+            fl1,
+            tid1,
+            pos1,
+            mq1,
+            sl1,
+            sr1,
+            Int(orig1_a[unsafe_offset=pj]),
+            qlen1,
+            Int(qual1_a[unsafe_offset=pj]),
+            q1n,
+            ntid1,
+            npos1,
+            tlen1,
+            nm1_bam,
+            rg_addr,
+            rg_n,
+            ind1,
+        )
+        var rec_len1 = off - rec_start1
+        var rec_start2 = off
+        off = _pack_bam_aln(
+            bam_p,
+            off,
+            bam_cap,
+            Int(name2_a[unsafe_offset=pj]),
+            n2len,
+            fl2,
+            tid2,
+            pos2,
+            mq2,
+            sl2,
+            sr2,
+            Int(orig2_a[unsafe_offset=pj]),
+            qlen2,
+            Int(qual2_a[unsafe_offset=pj]),
+            q2n,
+            ntid2,
+            npos2,
+            tlen2,
+            nm2_bam,
+            rg_addr,
+            rg_n,
+            ind2,
+        )
+        var rec_len2 = off - rec_start2
+        var i1 = base_reads + 2 * pj
+        var i2 = i1 + 1
+        var pid = UInt32((n_total + i1) // 2)
+        var nm_sum = nm1_bam + nm2_bam
+        if nm_sum < 0:
+            nm_sum = 0
+        if nm_sum > 255:
+            nm_sum = 255
+        var qscore1 = _picard_base_qual_score(Int(qual1_a[unsafe_offset=pj]), q1n)
+        var qscore2 = _picard_base_qual_score(Int(qual2_a[unsafe_offset=pj]), q2n)
+        var pscore: UInt32
+        if tid1 >= 0 and tid2 >= 0:
+            var qsum = qscore1 + qscore2
+            if qsum > 0:
+                pscore = UInt32(qsum)
+            else:
+                pscore = UInt32(((mq1 + mq2) << 8) | (255 - nm_sum))
+        elif tid1 >= 0:
+            if qscore1 > 0:
+                pscore = UInt32(qscore1)
+            else:
+                pscore = UInt32((mq1 << 8) | (255 - nm_sum))
+        elif tid2 >= 0:
+            if qscore2 > 0:
+                pscore = UInt32(qscore2)
+            else:
+                pscore = UInt32((mq2 << 8) | (255 - nm_sum))
+        else:
+            pscore = UInt32(0)
+        var dhi1 = sentinel
+        var dlo1 = UInt64(n_total + i1)
+        var dhi2 = sentinel
+        var dlo2 = UInt64(n_total + i2)
+        if tid1 >= 0 or tid2 >= 0:
+            var e1 = _pack_end(
+                tid1,
+                _unclipped5(fl1, pos1, sl1, sr1, qlen1, ind1),
+                (fl1 >> 4) & 1,
+            )
+            var e2 = _pack_end(
+                tid2,
+                _unclipped5(fl2, pos2, sl2, sr2, qlen2, ind2),
+                (fl2 >> 4) & 1,
+            )
+            if tid1 < 0:
+                dhi2 = e2
+                dlo2 = 0
+            elif tid2 < 0:
+                dhi1 = e1
+                dlo1 = 0
+            elif e1 <= e2:
+                dhi1 = e1
+                dlo1 = e2
+                dhi2 = e1
+                dlo2 = e2
+            else:
+                dhi1 = e2
+                dlo1 = e1
+                dhi2 = e2
+                dlo2 = e1
+        h_coord[unsafe_offset=i1] = _coord_key(tid1, pos1, i1)
+        h_coord[unsafe_offset=i2] = _coord_key(tid2, pos2, i2)
+        h_dhi[unsafe_offset=i1] = dhi1
+        h_dhi[unsafe_offset=i2] = dhi2
+        h_dlo[unsafe_offset=i1] = dlo1
+        h_dlo[unsafe_offset=i2] = dlo2
+        h_rec[unsafe_offset=i1] = (UInt64(n_batches) << 32) | UInt64(rec_start1)
+        h_rec[unsafe_offset=i2] = (UInt64(n_batches) << 32) | UInt64(rec_start2)
+        h_len[unsafe_offset=i1] = UInt32(rec_len1)
+        h_len[unsafe_offset=i2] = UInt32(rec_len2)
+        h_score[unsafe_offset=i1] = pscore
+        h_score[unsafe_offset=i2] = pscore
+        h_pair[unsafe_offset=i1] = pid
+        h_pair[unsafe_offset=i2] = pid
+        pj += 1
+    if off != off_start + expected_bytes:
+        raise Error("BAM parallel emit size mismatch")
+
+
 def _hit_from_fm(
     index: FmIndex,
     name: String,
@@ -2422,7 +3004,7 @@ def map_fastq_fm_gpu(
             var qlen = Int64(read_lens[unsafe_offset=rid])
             if qlen < seed_len:
                 return
-            var min_seed_alen = Int64(35) if qlen >= 60 else (Int64(30) if qlen >= 30 else qlen)
+            var min_seed_alen = Int64(40) if qlen >= 60 else (Int64(30) if qlen >= 30 else qlen)
             var budget = max_diff
             if budget < 2:
                 budget = 2
@@ -2485,6 +3067,16 @@ def map_fastq_fm_gpu(
                         in_rep_fallback = True
                         uk = best_rep_k
                         ul = best_rep_k + UInt64(7)
+                        if ul > best_rep_l:
+                            ul = best_rep_l
+                        us = best_rep_s
+                        seed_e = best_rep_e
+                        found = True
+                        seed_truncated = True
+                    elif best_rid >= 0 and second_score <= Int64(-999999) and best_rep_mlen >= 60:
+                        in_rep_fallback = True
+                        uk = best_rep_k
+                        ul = best_rep_k + UInt64(3)
                         if ul > best_rep_l:
                             ul = best_rep_l
                         us = best_rep_s
@@ -2843,7 +3435,7 @@ def map_fastq_fm_gpu(
                                         elif seed_truncated:
                                             allow_eval = True
                                         else:
-                                            var multi_cap = Int64(0) if (best_unique and best_score >= qlen - 15) else Int64(24)
+                                            var multi_cap = Int64(8) if (best_unique and best_score >= qlen - 15) else Int64(24)
                                             if multi_eval_count < multi_cap:
                                                 multi_eval_count += 1
                                                 allow_eval = True
@@ -3004,7 +3596,7 @@ def map_fastq_fm_gpu(
                                                     var ind_spec = UInt32(0)
                                                     if _fm_eval_indels(
                                                         pac, codes, q_base, qlen, is_rev,
-                                                        coff, clen, local, 0, qlen, 8, budget,
+                                                        coff, clen, local, 0, qlen, 12, budget,
                                                         ind_sc, ind_snm, ind_local, ind_spec,
                                                     ):
                                                         var dpos_i = ind_local - best_pos
@@ -3029,11 +3621,11 @@ def map_fastq_fm_gpu(
                     done_search = True
                 else:
                     var step = seed_stride
-                    if unique_low_nm_seen:
+                    if unique_low_nm_seen and second_score > Int64(-999999):
                         var jump = qlen // 3
                         if jump > step:
                             step = jump
-                    elif best_score >= qlen - 30 and step < 16:
+                    elif (unique_low_nm_seen or best_score >= qlen - 30) and step < 16:
                         step = 16
                     e += step
 
@@ -3048,12 +3640,18 @@ def map_fastq_fm_gpu(
                         mq_i = 60
                     elif best_unique and best_alen >= 60 and best_score * 10 >= best_alen * 7:
                         mq_i = 45
-                    elif best_alen >= 50 and best_score >= best_alen - 25:
-                        mq_i = 40
-                    elif best_alen >= 35 and best_score * 2 >= best_alen:
-                        mq_i = 30
-                    else:
+                    elif best_alen >= 60 and best_score >= best_alen - 25:
+                        mq_i = 35
+                    elif best_alen >= 45 and best_score >= 50:
                         mq_i = 20
+                    else:
+                        mq_i = (best_score - 30) // 2
+                        if mq_i < 0:
+                            mq_i = 0
+                        elif mq_i > 12:
+                            mq_i = 12
+                    if (not best_unique) and best_rep_mlen >= 50 and mq_i > 15:
+                        mq_i = 15
                 else:
                     var sdiff = best_score - second_score
                     mq_i = sdiff * 3
@@ -3426,7 +4024,7 @@ def map_fastq_fm_gpu(
                             var ind_spec = UInt32(0)
                             if _fm_eval_indels(
                                 pac, codes, q_base, qlen, cand_rev,
-                                coff, clen, cand_local, 0, qlen, 8, budget,
+                                coff, clen, cand_local, 0, qlen, 12, budget,
                                 ind_sc, ind_snm, ind_local, ind_spec,
                             ):
                                 best_sc = ind_sc
@@ -3441,14 +4039,15 @@ def map_fastq_fm_gpu(
                 if discordant:
                     var same_rid = Int64(out_rid[unsafe_offset=dst]) == crid
                     var pair_bonus = Int64(15)
-                    if old_dst_mq == 0 and not same_rid:
-                        pair_bonus = 40
+                    if not same_rid:
+                        if old_dst_mq == 0:
+                            pair_bonus = 45
+                        elif old_dst_mq < anchor_mq or old_dst_alen < 80:
+                            pair_bonus = 35
+                        else:
+                            pair_bonus = 25
                     elif old_dst_mq == 0:
                         pair_bonus = 25
-                    elif (not same_rid) and old_dst_mq < anchor_mq:
-                        pair_bonus = 25
-                    elif not same_rid:
-                        pair_bonus = 17
                     if best_sc + pair_bonus < old_dst_sc:
                         return False
                     if not _fm_proper_fr_vals_gpu(
@@ -3581,7 +4180,18 @@ def map_fastq_fm_gpu(
             if (not ok) and discordant:
                 var mq_src = Int64(out_mapq[unsafe_offset=src])
                 var mq_dst = Int64(out_mapq[unsafe_offset=dst])
-                if mq_src <= mq_dst + 30 or mq_dst >= 30:
+                var cross_chr = Int64(out_rid[unsafe_offset=src]) != Int64(out_rid[unsafe_offset=dst])
+                var qlen_d = Int64(read_lens[unsafe_offset=dst])
+                var sl_d = Int64(out_sl[unsafe_offset=dst])
+                var sr_d = Int64(out_sr[unsafe_offset=dst])
+                var sc_dst = _fm_align_score_gpu(
+                    qlen_d - sl_d - sr_d,
+                    Int64(out_nm[unsafe_offset=dst]),
+                    sl_d,
+                    sr_d,
+                    out_indel[unsafe_offset=dst],
+                )
+                if mq_src <= mq_dst + 30 or mq_dst >= 30 or (cross_chr and (mq_dst > 0 or sc_dst >= 60)):
                     _ = _fm_try_rescue_pair(
                         pac, contig_off, contig_len, n_contigs, l_pac, codes, read_lens,
                         max_len, window, max_diff, max_soft, max_insert, dst, src, True,
@@ -4262,156 +4872,427 @@ def map_fastq_fm_gpu(
                     Int(bam_blob.unsafe_ptr()),
                     bam_cap,
                 )
-                var ov_packed = List[Int](length=1, fill=0)
-                var ov_fail = List[Int](length=2, fill=0)
-                var ov_err = List[String]()
-                ov_err.append(String(""))
-                ov_err.append(String(""))
-                var ov_t = List[Float64](length=2, fill=Float64(0))
-
-                def ov_work(i: Int) {
-                    mut ov_packed,
-                    mut ov_fail,
-                    mut ov_err,
-                    mut ov_t,
-                    mut fq_stream,
-                    mut arena_spare,
-                    mut arena_ready,
-                    imm paired,
-                    imm n1_ready,
-                    imm batch_size,
-                    imm emit_rid,
-                    imm emit_pos,
-                    imm emit_mapq,
-                    imm emit_flag,
-                    imm emit_sl,
-                    imm emit_sr,
-                    imm emit_nm,
-                    imm emit_indel,
-                    imm index_pac_addr,
-                    imm tid_f_coff,
-                    imm tid_r_coff,
-                    imm tid_clen,
-                    imm index_amb_off,
-                    imm index_amb_len,
-                    imm tid_amb_beg,
-                    imm tid_amb_end,
-                    imm h_n1_name_a,
-                    imm h_n1_name_n,
-                    imm h_n1_orig_a,
-                    imm h_n1_orig_n,
-                    imm h_n1_qual_a,
-                    imm h_n1_qual_n,
-                    imm h_n2_name_a,
-                    imm h_n2_name_n,
-                    imm h_n2_orig_a,
-                    imm h_n2_orig_n,
-                    imm h_n2_qual_a,
-                    imm h_n2_qual_n,
-                    imm bam_blob,
-                    imm bam_cap,
-                    imm rid_to_tid,
-                    imm rg_p,
-                    imm rg_n,
-                    imm h_coord,
-                    imm h_dhi,
-                    imm h_dlo,
-                    imm h_rec,
-                    imm h_len,
-                    imm h_score,
-                    imm h_pair,
-                    imm fm_max_insert,
-                    mut n_reads,
-                    mut n_mapped,
-                    imm tile_chunks,
-                    imm meta_cap,
-                    imm n_total,
-                }:
-                    var tw = _tick()
-                    try:
-                        if i == 0:
-                            ov_packed[0] = _emit_bam_from_batch(
-                                arena_ready,
-                                paired,
-                                n1_ready,
-                                Int(emit_rid.unsafe_ptr()),
-                                Int(emit_pos.unsafe_ptr()),
-                                Int(emit_mapq.unsafe_ptr()),
-                                Int(emit_flag.unsafe_ptr()),
-                                Int(emit_sl.unsafe_ptr()),
-                                Int(emit_sr.unsafe_ptr()),
-                                Int(emit_nm.unsafe_ptr()),
-                                Int(emit_indel.unsafe_ptr()),
-                                index_pac_addr,
-                                tid_f_coff,
-                                tid_r_coff,
-                                tid_clen,
-                                index_amb_off,
-                                index_amb_len,
-                                tid_amb_beg,
-                                tid_amb_end,
-                                Int(h_n1_name_a.unsafe_ptr()),
-                                Int(h_n1_name_n.unsafe_ptr()),
-                                Int(h_n1_orig_a.unsafe_ptr()),
-                                Int(h_n1_orig_n.unsafe_ptr()),
-                                Int(h_n1_qual_a.unsafe_ptr()),
-                                Int(h_n1_qual_n.unsafe_ptr()),
-                                Int(h_n2_name_a.unsafe_ptr()),
-                                Int(h_n2_name_n.unsafe_ptr()),
-                                Int(h_n2_orig_a.unsafe_ptr()),
-                                Int(h_n2_orig_n.unsafe_ptr()),
-                                Int(h_n2_qual_a.unsafe_ptr()),
-                                Int(h_n2_qual_n.unsafe_ptr()),
-                                Pointer[UInt8, MutAnyOrigin](
-                                    unsafe_from_address=Int(bam_blob.unsafe_ptr())
-                                ),
-                                bam_cap,
-                                rid_to_tid,
-                                rg_p,
-                                rg_n,
-                                Int(h_coord.unsafe_ptr()),
-                                Int(h_dhi.unsafe_ptr()),
-                                Int(h_dlo.unsafe_ptr()),
-                                Int(h_rec.unsafe_ptr()),
-                                Int(h_len.unsafe_ptr()),
-                                Int(h_score.unsafe_ptr()),
-                                Int(h_pair.unsafe_ptr()),
-                                fm_max_insert,
-                                n_reads,
-                                n_mapped,
-                                tile_chunks,
-                                meta_cap,
-                                n_total,
-                            )
-                        else:
-                            # Pure-Mojo SIMD FASTQ reader (zero CPython calls).
-                            fq_read_batch(fq_stream, arena_spare, batch_size)
-                    except e:
-                        ov_fail[i] = 1
-                        ov_err[i] = String(e)
-                    ov_t[i] = _tick() - tw
-
-                parallelize(ov_work, 2, 2)
-                if ov_fail[0] != 0:
-                    raise AlignIoError("fm_pack_bam", out_sam, ov_err[0]).to_error()
-                if ov_fail[1] != 0:
-                    raise FastqFormatError(fq1, ov_err[1]).to_error()
-                _ = bam_arena.append_raw(
-                    Int(bam_blob.unsafe_ptr()), ov_packed[0]
-                )
-                tile_chunks += 1
-                t_emit_ov = ov_t[0]
-                t_emit = t_emit + t_emit_ov
-                t_fastq = t_fastq + ov_t[1]
-                n1_next = arena_spare.n1
-                n_batches += 1
-                if n_batches == 1 or n_batches % 5 == 0:
-                    print(
-                        "MojoLinear GPU-fm progress batches=",
-                        n_batches,
-                        " gpu_reads≈",
-                        n_total + n_reads,
+                if paired and n1_ready >= 4096:
+                    var nw = 8
+                    if n1_ready // nw < 512:
+                        nw = n1_ready // 512
+                    if nw < 1:
+                        nw = 1
+                    var t_p0 = _tick()
+                    fq_export_ptrs(
+                        arena_ready,
+                        paired,
+                        Int(h_n1_name_a.unsafe_ptr()),
+                        Int(h_n1_name_n.unsafe_ptr()),
+                        Int(h_n1_orig_a.unsafe_ptr()),
+                        Int(h_n1_orig_n.unsafe_ptr()),
+                        Int(h_n1_qual_a.unsafe_ptr()),
+                        Int(h_n1_qual_n.unsafe_ptr()),
+                        Int(h_n2_name_a.unsafe_ptr()),
+                        Int(h_n2_name_n.unsafe_ptr()),
+                        Int(h_n2_orig_a.unsafe_ptr()),
+                        Int(h_n2_orig_n.unsafe_ptr()),
+                        Int(h_n2_qual_a.unsafe_ptr()),
+                        Int(h_n2_qual_n.unsafe_ptr()),
                     )
+                    var chunk_bytes = List[Int](length=nw, fill=0)
+                    var chunk_mapped = List[Int](length=nw, fill=0)
+                    var chunk_off = List[Int](length=nw, fill=0)
+                    var p1_fail = List[Int](length=nw + 1, fill=0)
+                    var p1_err = List[String]()
+                    var pi_e = 0
+                    while pi_e < nw + 1:
+                        p1_err.append(String(""))
+                        pi_e += 1
+                    var fq_t = List[Float64](length=1, fill=Float64(0))
+                    var per_w = (n1_ready + nw - 1) // nw
+
+                    def prep_and_fq(i: Int) {
+                        mut chunk_bytes,
+                        mut chunk_mapped,
+                        mut p1_fail,
+                        mut p1_err,
+                        mut fq_t,
+                        mut fq_stream,
+                        mut arena_spare,
+                        imm nw,
+                        imm per_w,
+                        imm n1_ready,
+                        imm batch_size,
+                        imm emit_rid,
+                        imm emit_pos,
+                        imm emit_flag,
+                        imm emit_sl,
+                        imm emit_sr,
+                        imm emit_nm,
+                        imm emit_indel,
+                        imm index_pac_addr,
+                        imm tid_f_coff,
+                        imm tid_r_coff,
+                        imm tid_clen,
+                        imm index_amb_off,
+                        imm index_amb_len,
+                        imm tid_amb_beg,
+                        imm tid_amb_end,
+                        imm h_n1_name_n,
+                        imm h_n1_orig_a,
+                        imm h_n1_orig_n,
+                        imm h_n2_name_n,
+                        imm h_n2_orig_a,
+                        imm h_n2_orig_n,
+                        imm rid_to_tid,
+                        imm rg_n,
+                    }:
+                        try:
+                            if i == nw:
+                                var tf = _tick()
+                                fq_read_batch(fq_stream, arena_spare, batch_size)
+                                fq_t[0] = _tick() - tf
+                            else:
+                                var sw = i * per_w
+                                var ew = sw + per_w
+                                if ew > n1_ready:
+                                    ew = n1_ready
+                                if sw < ew:
+                                    var bm = _emit_prep_slice(
+                                        n1_ready,
+                                        sw,
+                                        ew,
+                                        Int(emit_rid.unsafe_ptr()),
+                                        Int(emit_pos.unsafe_ptr()),
+                                        Int(emit_flag.unsafe_ptr()),
+                                        Int(emit_sl.unsafe_ptr()),
+                                        Int(emit_sr.unsafe_ptr()),
+                                        Int(emit_nm.unsafe_ptr()),
+                                        Int(emit_indel.unsafe_ptr()),
+                                        index_pac_addr,
+                                        tid_f_coff,
+                                        tid_r_coff,
+                                        tid_clen,
+                                        index_amb_off,
+                                        index_amb_len,
+                                        tid_amb_beg,
+                                        tid_amb_end,
+                                        Int(h_n1_name_n.unsafe_ptr()),
+                                        Int(h_n1_orig_a.unsafe_ptr()),
+                                        Int(h_n1_orig_n.unsafe_ptr()),
+                                        Int(h_n2_name_n.unsafe_ptr()),
+                                        Int(h_n2_orig_a.unsafe_ptr()),
+                                        Int(h_n2_orig_n.unsafe_ptr()),
+                                        rid_to_tid,
+                                        rg_n,
+                                    )
+                                    chunk_bytes[i] = bm[0]
+                                    chunk_mapped[i] = bm[1]
+                        except e:
+                            p1_fail[i] = 1
+                            p1_err[i] = String(e)
+
+                    parallelize(prep_and_fq, nw + 1, nw + 1)
+                    var wi_c = 0
+                    while wi_c < nw:
+                        if p1_fail[wi_c] != 0:
+                            raise AlignIoError("fm_prep_bam", out_sam, p1_err[wi_c]).to_error()
+                        wi_c += 1
+                    if p1_fail[nw] != 0:
+                        raise FastqFormatError(fq1, p1_err[nw]).to_error()
+
+                    var total_bytes = 0
+                    var mapped_add = 0
+                    var wi_p = 0
+                    while wi_p < nw:
+                        chunk_off[wi_p] = total_bytes
+                        total_bytes += chunk_bytes[wi_p]
+                        mapped_add += chunk_mapped[wi_p]
+                        wi_p += 1
+                    if total_bytes > bam_cap:
+                        raise AlignIoError("fm_pack_bam", out_sam, "BAM batch buffer overflow").to_error()
+                    if n_reads + 2 * n1_ready > meta_cap:
+                        raise AlignIoError("fm_pack_bam", out_sam, "FM sort cap exceeded; set METHYLGRAPHER_FM_SORT_CAP").to_error()
+
+                    var p2_fail = List[Int](length=nw, fill=0)
+                    var p2_err = List[String]()
+                    var pi_e2 = 0
+                    while pi_e2 < nw:
+                        p2_err.append(String(""))
+                        pi_e2 += 1
+                    var base_reads = n_reads
+                    var rg_addr_v = Int(rg_p)
+                    var bam_blob_addr = Int(bam_blob.unsafe_ptr())
+
+                    def pack_slices(i: Int) {
+                        mut p2_fail,
+                        mut p2_err,
+                        imm chunk_off,
+                        imm chunk_bytes,
+                        imm per_w,
+                        imm n1_ready,
+                        imm emit_rid,
+                        imm emit_pos,
+                        imm emit_mapq,
+                        imm emit_flag,
+                        imm emit_sl,
+                        imm emit_sr,
+                        imm emit_nm,
+                        imm emit_indel,
+                        imm h_n1_name_a,
+                        imm h_n1_name_n,
+                        imm h_n1_orig_a,
+                        imm h_n1_orig_n,
+                        imm h_n1_qual_a,
+                        imm h_n1_qual_n,
+                        imm h_n2_name_a,
+                        imm h_n2_name_n,
+                        imm h_n2_orig_a,
+                        imm h_n2_orig_n,
+                        imm h_n2_qual_a,
+                        imm h_n2_qual_n,
+                        imm bam_blob_addr,
+                        imm bam_cap,
+                        imm rid_to_tid,
+                        imm rg_addr_v,
+                        imm rg_n,
+                        imm h_coord,
+                        imm h_dhi,
+                        imm h_dlo,
+                        imm h_rec,
+                        imm h_len,
+                        imm h_score,
+                        imm h_pair,
+                        imm fm_max_insert,
+                        imm base_reads,
+                        imm tile_chunks,
+                        imm n_total,
+                    }:
+                        try:
+                            var sw = i * per_w
+                            var ew = sw + per_w
+                            if ew > n1_ready:
+                                ew = n1_ready
+                            if sw < ew:
+                                _emit_pack_slice(
+                                    n1_ready,
+                                    sw,
+                                    ew,
+                                    chunk_off[i],
+                                    chunk_bytes[i],
+                                    Int(emit_rid.unsafe_ptr()),
+                                    Int(emit_pos.unsafe_ptr()),
+                                    Int(emit_mapq.unsafe_ptr()),
+                                    Int(emit_flag.unsafe_ptr()),
+                                    Int(emit_sl.unsafe_ptr()),
+                                    Int(emit_sr.unsafe_ptr()),
+                                    Int(emit_nm.unsafe_ptr()),
+                                    Int(emit_indel.unsafe_ptr()),
+                                    Int(h_n1_name_a.unsafe_ptr()),
+                                    Int(h_n1_name_n.unsafe_ptr()),
+                                    Int(h_n1_orig_a.unsafe_ptr()),
+                                    Int(h_n1_orig_n.unsafe_ptr()),
+                                    Int(h_n1_qual_a.unsafe_ptr()),
+                                    Int(h_n1_qual_n.unsafe_ptr()),
+                                    Int(h_n2_name_a.unsafe_ptr()),
+                                    Int(h_n2_name_n.unsafe_ptr()),
+                                    Int(h_n2_orig_a.unsafe_ptr()),
+                                    Int(h_n2_orig_n.unsafe_ptr()),
+                                    Int(h_n2_qual_a.unsafe_ptr()),
+                                    Int(h_n2_qual_n.unsafe_ptr()),
+                                    Pointer[UInt8, MutAnyOrigin](
+                                        unsafe_from_address=bam_blob_addr
+                                    ),
+                                    bam_cap,
+                                    rid_to_tid,
+                                    rg_addr_v,
+                                    rg_n,
+                                    Int(h_coord.unsafe_ptr()),
+                                    Int(h_dhi.unsafe_ptr()),
+                                    Int(h_dlo.unsafe_ptr()),
+                                    Int(h_rec.unsafe_ptr()),
+                                    Int(h_len.unsafe_ptr()),
+                                    Int(h_score.unsafe_ptr()),
+                                    Int(h_pair.unsafe_ptr()),
+                                    fm_max_insert,
+                                    base_reads,
+                                    tile_chunks,
+                                    n_total,
+                                )
+                        except e:
+                            p2_fail[i] = 1
+                            p2_err[i] = String(e)
+
+                    parallelize(pack_slices, nw, nw)
+                    var wi_k = 0
+                    while wi_k < nw:
+                        if p2_fail[wi_k] != 0:
+                            raise AlignIoError("fm_pack_bam", out_sam, p2_err[wi_k]).to_error()
+                        wi_k += 1
+
+                    n_reads += 2 * n1_ready
+                    n_mapped += mapped_add
+                    _ = bam_arena.append_raw(bam_blob_addr, total_bytes)
+                    tile_chunks += 1
+                    t_emit_ov = _tick() - t_p0
+                    t_emit = t_emit + t_emit_ov
+                    t_fastq = t_fastq + fq_t[0]
+                    n1_next = arena_spare.n1
+                    n_batches += 1
+                    if n_batches == 1 or n_batches % 5 == 0:
+                        print(
+                            "MojoLinear GPU-fm progress batches=",
+                            n_batches,
+                            " gpu_reads≈",
+                            n_total + n_reads,
+                        )
+                else:
+                    var ov_packed = List[Int](length=1, fill=0)
+                    var ov_fail = List[Int](length=2, fill=0)
+                    var ov_err = List[String]()
+                    ov_err.append(String(""))
+                    ov_err.append(String(""))
+                    var ov_t = List[Float64](length=2, fill=Float64(0))
+
+                    def ov_work(i: Int) {
+                        mut ov_packed,
+                        mut ov_fail,
+                        mut ov_err,
+                        mut ov_t,
+                        mut fq_stream,
+                        mut arena_spare,
+                        mut arena_ready,
+                        imm paired,
+                        imm n1_ready,
+                        imm batch_size,
+                        imm emit_rid,
+                        imm emit_pos,
+                        imm emit_mapq,
+                        imm emit_flag,
+                        imm emit_sl,
+                        imm emit_sr,
+                        imm emit_nm,
+                        imm emit_indel,
+                        imm index_pac_addr,
+                        imm tid_f_coff,
+                        imm tid_r_coff,
+                        imm tid_clen,
+                        imm index_amb_off,
+                        imm index_amb_len,
+                        imm tid_amb_beg,
+                        imm tid_amb_end,
+                        imm h_n1_name_a,
+                        imm h_n1_name_n,
+                        imm h_n1_orig_a,
+                        imm h_n1_orig_n,
+                        imm h_n1_qual_a,
+                        imm h_n1_qual_n,
+                        imm h_n2_name_a,
+                        imm h_n2_name_n,
+                        imm h_n2_orig_a,
+                        imm h_n2_orig_n,
+                        imm h_n2_qual_a,
+                        imm h_n2_qual_n,
+                        imm bam_blob,
+                        imm bam_cap,
+                        imm rid_to_tid,
+                        imm rg_p,
+                        imm rg_n,
+                        imm h_coord,
+                        imm h_dhi,
+                        imm h_dlo,
+                        imm h_rec,
+                        imm h_len,
+                        imm h_score,
+                        imm h_pair,
+                        imm fm_max_insert,
+                        mut n_reads,
+                        mut n_mapped,
+                        imm tile_chunks,
+                        imm meta_cap,
+                        imm n_total,
+                    }:
+                        var tw = _tick()
+                        try:
+                            if i == 0:
+                                ov_packed[0] = _emit_bam_from_batch(
+                                    arena_ready,
+                                    paired,
+                                    n1_ready,
+                                    Int(emit_rid.unsafe_ptr()),
+                                    Int(emit_pos.unsafe_ptr()),
+                                    Int(emit_mapq.unsafe_ptr()),
+                                    Int(emit_flag.unsafe_ptr()),
+                                    Int(emit_sl.unsafe_ptr()),
+                                    Int(emit_sr.unsafe_ptr()),
+                                    Int(emit_nm.unsafe_ptr()),
+                                    Int(emit_indel.unsafe_ptr()),
+                                    index_pac_addr,
+                                    tid_f_coff,
+                                    tid_r_coff,
+                                    tid_clen,
+                                    index_amb_off,
+                                    index_amb_len,
+                                    tid_amb_beg,
+                                    tid_amb_end,
+                                    Int(h_n1_name_a.unsafe_ptr()),
+                                    Int(h_n1_name_n.unsafe_ptr()),
+                                    Int(h_n1_orig_a.unsafe_ptr()),
+                                    Int(h_n1_orig_n.unsafe_ptr()),
+                                    Int(h_n1_qual_a.unsafe_ptr()),
+                                    Int(h_n1_qual_n.unsafe_ptr()),
+                                    Int(h_n2_name_a.unsafe_ptr()),
+                                    Int(h_n2_name_n.unsafe_ptr()),
+                                    Int(h_n2_orig_a.unsafe_ptr()),
+                                    Int(h_n2_orig_n.unsafe_ptr()),
+                                    Int(h_n2_qual_a.unsafe_ptr()),
+                                    Int(h_n2_qual_n.unsafe_ptr()),
+                                    Pointer[UInt8, MutAnyOrigin](
+                                        unsafe_from_address=Int(bam_blob.unsafe_ptr())
+                                    ),
+                                    bam_cap,
+                                    rid_to_tid,
+                                    rg_p,
+                                    rg_n,
+                                    Int(h_coord.unsafe_ptr()),
+                                    Int(h_dhi.unsafe_ptr()),
+                                    Int(h_dlo.unsafe_ptr()),
+                                    Int(h_rec.unsafe_ptr()),
+                                    Int(h_len.unsafe_ptr()),
+                                    Int(h_score.unsafe_ptr()),
+                                    Int(h_pair.unsafe_ptr()),
+                                    fm_max_insert,
+                                    n_reads,
+                                    n_mapped,
+                                    tile_chunks,
+                                    meta_cap,
+                                    n_total,
+                                )
+                            else:
+                                # Pure-Mojo SIMD FASTQ reader (zero CPython calls).
+                                fq_read_batch(fq_stream, arena_spare, batch_size)
+                        except e:
+                            ov_fail[i] = 1
+                            ov_err[i] = String(e)
+                        ov_t[i] = _tick() - tw
+
+                    parallelize(ov_work, 2, 2)
+                    if ov_fail[0] != 0:
+                        raise AlignIoError("fm_pack_bam", out_sam, ov_err[0]).to_error()
+                    if ov_fail[1] != 0:
+                        raise FastqFormatError(fq1, ov_err[1]).to_error()
+                    _ = bam_arena.append_raw(
+                        Int(bam_blob.unsafe_ptr()), ov_packed[0]
+                    )
+                    tile_chunks += 1
+                    t_emit_ov = ov_t[0]
+                    t_emit = t_emit + t_emit_ov
+                    t_fastq = t_fastq + ov_t[1]
+                    n1_next = arena_spare.n1
+                    n_batches += 1
+                    if n_batches == 1 or n_batches % 5 == 0:
+                        print(
+                            "MojoLinear GPU-fm progress batches=",
+                            n_batches,
+                            " gpu_reads≈",
+                            n_total + n_reads,
+                        )
             elif emit_bam:
                 var t_f1 = time_mod.perf_counter()
                 fq_read_batch(fq_stream, arena_spare, batch_size)

@@ -1,103 +1,117 @@
 # GoliathAlign Linear Parity Report (NVIDIA A100 80 GB, December 2026)
 
-**Status: GATK4 STRICT 0-error validation achieved; accuracy & cross-chromosome mate parity in active iteration.** The December 26 duplicate-marking UAF (`20,281,522` duplicates on `7ba3e707`) is **resolved** (`b829d92`+), gapped `I`/`D` CIGARs and unconverted `.pac` + `.amb` `NM` tags are implemented (`768a527`, `f34e947`), and **`f34e947` passed GATK 4.7.0.0 `ValidateSamFile --VALIDATION_STRINGENCY STRICT` with 0 errors across all 3 BAMs** (including the full 53.3M-read `parabricks_sample`). Commit **`f9c7c46`** (HEAD) fixes the `adbaa3b` compile error and addresses `f34e947`'s `eval_cap` starvation / cross-chromosome mate regression; an A100 re-run on `f9c7c46` has **not yet been executed**.
+**Status: GATK STRICT 0-error validation achieved across all 3 benchmarks (`f34e947` and `f9c7c46`); `f9c7c46` leads Clara `4.7.0-1` on simulated GRCh38 WGBS recall, precision, clipping, short-fragment, and MAPQ 60 calibration metrics. Cross-chromosome mate count, `chr13` CpG β RMSE, and single-threaded BAM emit remain in active iteration.** Measured numbers only — no overall superiority or end-to-end speedup claim.
 
 **Dates:** 2026-12-26 to 2026-12-27 (UTC)  
-**Hardware:** RunPod Secure Cloud, NVIDIA A100-SXM4-80GB  
+**Hardware:** RunPod Secure Cloud, NVIDIA A100-SXM4-80GB (`bizqpnkm72nv99` / `goliath-adbaa3b-a100`)  
 **Image:** `nvcr.io/nvidia/clara/clara-parabricks:4.7.0-1`  
+**Toolchain:** Mojo `1.4.0.dev2026122109`, GATK `4.6.1.0`  
 **Reference:** GRCh38 `ensembl-116` primary assembly, bwa-meth dual-strand C→T index  
 **Benchmarks:**
 1. Full NVIDIA `parabricks_sample` (`53,317,838` reads / `26,658,919` paired-end pairs) — speed, sorting, markdup, and structural sanity check (non-bisulfite WGS).
-2. Simulated GRCh38 WGBS truth benchmark (`benchmark_wgbs_truth.py`) — known placement, CIGAR indels, adapter clipping, `NM`, and CpG methylation truth.
+2. Focused-window simulated GRCh38 WGBS truth benchmark (`benchmark_wgbs_truth.py`, `100,000` pairs, `20 × 50 kb` windows) — known placement, CIGAR indels, adapter clipping, `NM`, and CpG methylation truth.
 3. Real WGBS subset (`GSE261315` / `SRR28293403`, `4,000,000` reads) — mapping, proper pairing, and GoliathExtractor concordance.
 
 Companion AMD report: [`PARITY_REPORT_AMD_GFX1150_2026_12.md`](PARITY_REPORT_AMD_GFX1150_2026_12.md).
 
-HIPAA note: the pipeline is built with HIPAA-aligned safeguards. Only text, JSON, CSV, and log artifacts were copied off the diagnostic pods. No BAM, BAI, SAM, or FASTQ left those pods.
+HIPAA note: only logs, timing, text summaries, merged extractor bedGraphs, and `cpg_truth.tsv` were copied off the diagnostic pods. No BAM, BAI, SAM, or FASTQ left those pods.
 
 ---
 
-## Executive Summary & Commit Progression
+## GATK `4.6.1.0` ValidateSamFile (STRICT, SUMMARY)
 
-| Commit | Change Summary | Full 53.3M `parabricks_sample` Duplicates | `sort_markdup_s` | `map_wall_s` | Cross-Chr Mates | GATK 4.7.0.0 STRICT Errors |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| `7ba3e707` (PR #24, Dec 26) | GPU sort restored; ASAP-destruction UAF still active | `20,281,522` | `7.22 s` | `472.52 s` | `320,174` | not re-run |
-| `c229d92` / `c229005` (Dec 27) | Over-marking regression (`markdup_keys_canonical=26,276,329`) | `29,255,938` | `361 s` | `823 s` | — | — |
-| `f79873b` (PR #29) | Restored valid sorted baseline | `10,997,554` | `418.23 s` | `880.16 s` | — | — |
-| **`b829d92`** (Dec 27) | **Fixed Mojo ASAP-destruction UAF in GPU markdup** | **`11,246,880`** (`mate_key_mismatch=0`) | **`8.46 s`** | `414.34 s` | `55,420` | — |
-| **`768a527`** (Dec 27) | Score-based hit/rescue ranking, gapped `I`/`D` CIGARs, unconverted `.pac` `NM` (stride 8) | `11,275,362` | — | **`105.10 s`** | `55,670` | `6` off-ref CIGAR + `208` invalid `NM` |
-| **`f34e947`** (Dec 27) | `.amb` N-hole handling, contig-end clamping, backward BWT seeding, overlapping FR proper pairs (stride 3) | `11,311,191` (`mate_key_mismatch=0`) | **`9.01 s`** | `194.29 s` (wrapper `697.07 s` incl. index/QC) | `128,452` | **`0` across all 3 BAMs** |
-| `adbaa3b` (Dec 27) | Refactor introduced indentation bug in `linear_gpu_fm.mojo` | failed to compile (`15.8 s`) | — | — | — | — |
-| **`f9c7c46`** (HEAD, Dec 27) | Fixed `adbaa3b` syntax error, `e=17` `eval_cap` starvation / `best_unique` lock-out, deferred repeats, head/tail indel trigger | **pending A100 re-run** | pending | pending | pending | local AOT builds pass (`sm_80`, `sm_90`, `gfx1150`) |
-
-Clara Parabricks `4.7.0-1` baseline on the full `parabricks_sample`:
-- Mapped: `53,058,604` / `53,317,838` (`99.68%`)
-- Duplicates: `11,250,496` QC-passed (`11,260,291` incl. QC-failed)
-- Cross-chromosome mates: `27,338` (`18,744 + 8,594`)
-- MAPQ 60 (primary non-dup): `49,602,159`
-- Wall clock: `152 s` (initial run) / `265.57 s` (Dec 27 rerun)
-
-*(Note: `map_wall_s` measures the alignment stage only and should not be compared directly to Clara's end-to-end wall clock without matching stages; the `697.07 s` wrapper clock on `f34e947` also included a `120.72 s` index upload, indexing, and QC.)*
+| Benchmark | `f34e947` Mojo (stride 3) | `f9c7c46` Mojo (stride 8) | Clara `4.7.0-1` |
+| --- | --- | --- | --- |
+| Step 1 `parabricks_sample` | `rc=0`: No errors found | **`rc=0`: No errors found** | `rc=4` (tool 3): 1 `INVALID_PLATFORM_VALUE`, `3,463,682` `INVALID_TAG_NM` |
+| Step 2 simulated GRCh38 WGBS | `rc=0`: No errors found | **`rc=0`: No errors found** | `rc=4` (tool 3): 1 `INVALID_PLATFORM_VALUE`, `190,086` `INVALID_TAG_NM` |
+| Step 3 real `SRR28293403` | `rc=0`: No errors found | **`rc=0`: No errors found** | `rc=4` (tool 3): 1 `INVALID_PLATFORM_VALUE`, `4,013,749` `INVALID_TAG_NM` |
 
 ---
 
-## Full `parabricks_sample` Details (`b829d92` → `f34e947`)
+## Step 1: Full `parabricks_sample` (`53,317,838` reads)
 
-- **Duplicate marking resolved:** `b829d92` eliminated the strand-split UAF bug (`20,281,522` → `11,246,880`, within `3,616` of Clara's `11,250,496`, `mate_key_mismatch=0`, coordinate-sorted BAM, `samtools index` + `quickcheck` pass). Singleton duplicates (`217,478` on `b829d92`, `180,081` on `f34e947`) remain above Clara's `113,451`.
-- **Mapped rate:** `99.25%` (`768a527`, stride 8) → `99.43%` (`f34e947`, stride 3) vs. Clara `99.68%`.
-- **GATK 4.7.0.0 STRICT validation:**
-  - Dec 19 AMD `gfx1150` baseline had `3,880,994` `INVALID_TAG_NM` errors.
-  - `768a527` reduced that to `6` off-reference CIGAR reads + `208` invalid `NM` tags.
-  - **`f34e947` achieved `0` errors on all 3 BAMs** (full 53.3M `parabricks_sample`, focused-window simulated WGBS, and real `SRR28293403`).
-- **Remaining gap addressed in `f9c7c46`:** On `f34e947` (stride 3), `MAPQ 60` fell from `37,667,685` (`768a527`) to `8,415,266`, and cross-chromosome mates rose from `55,670` to `128,452` (vs. Clara `27,338`). `f9c7c46` addresses the `eval_cap` starvation and `best_unique` lock-out behind that regression and awaits A100 verification.
+### Commit Progression
 
----
+| Commit | Change Summary | Duplicates | `sort_markdup_s` | `map_wall_s` | Cross-Chr Mates | `MAPQ 60` (primary) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `7ba3e707` (PR #24, Dec 26) | GPU sort restored; ASAP-destruction UAF active | `20,281,522` | `7.22 s` | `472.52 s` | `320,174` | `42,702,389` |
+| `c229005` (Dec 27) | Over-marking regression | `29,255,938` | `361 s` | `823 s` | — | — |
+| `f79873b` (PR #29) | Valid sorted baseline | `10,997,554` | `418.23 s` | `880.16 s` | — | — |
+| `b829d92` (Dec 27) | Fixed Mojo ASAP-destruction UAF in GPU markdup | `11,246,880` | `8.46 s` | `414.34 s` | `55,420` | `51,356,546` |
+| `768a527` (stride 8) | Score ranking, gapped `I`/`D`, unconverted `.pac` `NM` | `11,275,362` | `11.72 s` | `105.10 s` | `55,670` | `37,667,685` |
+| `f34e947` (stride 3) | `.amb` N-holes, contig clamp, backward BWT, FR overlap | `11,311,191` | `9.01 s` | `194.29 s` | `128,452` | `8,415,266` |
+| `adbaa3b` (Dec 27) | Refactor indentation bug in `linear_gpu_fm.mojo` | compile fail | — | — | — | — |
+| **`f9c7c46`** (stride 8) | Fixed syntax, split seed budgets, `best_unique`, head/tail indel | `11,311,823` | **`9.28 s`** | `180.49 s` | `130,410` | **`49,725,084`** |
 
-## Simulated WGBS Truth Benchmark (`benchmark_wgbs_truth.py`)
+### `f9c7c46` Full-Sample Timing & Parity Details
+- Wrapper (`--skip-clara`, `rc=0`): `mojo_wall_s=649.382 s` (includes startup/compile, FM upload `109.430 s`, indexing, and QC; `f34e947`: `697.074 s`, `768a527`: `572.070 s`).
+- Aligner breakdown (`stride=8`): `upload_wall_s=109.430 s`, `map_wall_s=180.494 s` (`gpu_kernel_s=26.079 s`, `emit_s=133.217 s`), `sort_markdup_s=9.283 s`, `gather_bgzf_s=21.957 s`, `fastq_s=33.487 s`.
+- Clara rerun (`rc=0`): `clara_wall_s=255.094 s` (`f34e947` run: `265.571 s`). Wrapper wall time is not directly comparable to Clara end-to-end.
+- `compare_linear_align_parity.py`: `rc=1`, `pass=false` (`mapped_rate=true`, `idxstats_spearman=true (0.99923)`, `duplicate_rate=true`, `cross_chr_mates=false`).
 
-### Whole-genome 100,000 simulated pairs (`768a527`, stride 8; no extractor bedGraph)
+| Metric | `768a527` (stride 8) | `f34e947` (stride 3) | `f9c7c46` (stride 8) | Clara `4.7.0-1` (rerun) |
+| --- | ---: | ---: | ---: | ---: |
+| Mapped | `52,920,532` (`99.25%`) | `53,013,706` (`99.43%`) | **`53,066,641` (`99.53%`)** | `53,058,604` QC-pass (`99.68%`) |
+| Abs Δ mapped rate vs Clara | `0.004301` | `0.002553` | **`0.001560`** | — |
+| Properly paired | `52,526,122` (`98.52%`) | `52,585,702` (`98.63%`) | **`52,674,934` (`98.79%`)** | `52,878,216` (`99.36%`) |
+| Duplicates (`-f 1024`) | `11,275,362` (`21.15%`) | `11,311,191` (`21.21%`) | `11,311,823` (`21.22%`) | `11,260,291` (`21.14%` QC-pass) |
+| `pair_dups` / `singleton_dups` | `11,087,898` / `187,464` | `11,131,110` / `180,081` | `11,148,976` / `162,847` | — |
+| `mate_key_mismatch` | `0` | `0` | `0` | — |
+| Cross-chr mates (total / `MAPQ >= 5`) | `55,670` / `47,994` | `128,452` / `64,912` | `130,410` / `98,906` | `27,338` / `19,404` |
+| `MAPQ` primary (`0` / `1–19` / `20–59` / `60`) | `1.27M` / `0.78M` / `13.60M` / `37.67M` | `1.34M` / `0.82M` / `42.75M` / `8.42M` | `1.19M` / `0.86M` / `1.54M` / **`49.73M`** | `MAPQ 60`: `49.60M` |
+| Sort order / quickcheck | `0` dec, `0` rev | `0` dec, `0` rev, `rc=0` | `0` dec, `0` rev, `rc=0` | `rc=0` |
 
-| Metric | Mojo `768a527` | Clara `4.7.0-1` |
-| --- | ---: | ---: |
-| Mapped | `99.20%` | `100.00%` |
-| Recall within 5 bp | `95.88%` | `97.35%` |
-| Indel CIGAR recovery | `86.67%` | `96.90%` |
-| Adapter clipping recovery | `62.77%` | `91.70%` |
-| `NM` tag exact match | exact | almost never exact |
-| GATK 4.7.0.0 STRICT errors | **`0`** | — |
-
-### Focused-window 100,000 simulated pairs (`f34e947`, stride 3; 20 × 50 kb windows + short fragments)
-
-*(Different read set from `768a527`; do not compare the two simulated runs directly.)*
-
-| Metric | Mojo `f34e947` | Clara `4.7.0-1` |
-| --- | ---: | ---: |
-| GoliathExtractor CpG β RMSE | `0.0891` | `0.0773` |
-| Recall within 5 bp | `91.47%` | `92.00%` |
-| Indel CIGAR recovery | `80.04%` | `93.47%` |
-| Wrong-chromosome placements | `2.06%` | `0.23%` |
-| Adapter clipping recovery | **`89.07%`** | `75.39%` |
-| GATK 4.7.0.0 STRICT errors | **`0`** | — |
-
-Most chromosomes were close on CpG β RMSE; the gap was concentrated on the `chr13` window (Mojo ~`0.20` vs. Clara ~`0.09`). Mojo outperformed Clara on adapter clipping (`89.07%` vs. `75.39%`) and short-fragment placement.
+Mate consistency on `f9c7c46`: `mates_flagged_0=20,921,584`, `mates_flagged_1=162,847`, `mates_flagged_2=5,574,488`.
 
 ---
 
-## Real WGBS Subset (`GSE261315` / `SRR28293403`, `4,000,000` reads)
+## Step 2: Focused-Window Simulated GRCh38 WGBS Truth Benchmark
 
-| Metric | Mojo `768a527` (stride 8) | Mojo `f34e947` (stride 3) | Clara `4.7.0-1` |
+Same read set as `f34e947`: `simulate --n-pairs 100000 --read-len 150 --seed 42`, `20 × 50 kb` windows (`cpg_truth.tsv` md5 `acddfdd9e0bc0b97d0aff8219c4b2a2b`).  
+Timing: Mojo `wall_s=201.808 s` (`upload=188.903 s`, `map=1.604 s`, `gpu_kernel=0.163 s`, `emit=0.592 s`, `sort_markdup=0.030 s`, `stride=8`), Clara `wall_s=158.750 s`.
+
+| Metric | `f34e947` Mojo (stride 3) | `f9c7c46` Mojo (stride 8) | Clara `4.7.0-1` |
 | --- | ---: | ---: | ---: |
-| Mapped | `94.43%` | **`96.24%`** | `99.96%` (QC-passed) |
-| Properly paired | `71.16%` | **`93.56%`** | `99.34%` |
-| Cross-chromosome mates | `67,970` | `66,552` | `21,388` |
-| GATK 4.7.0.0 STRICT errors | — | **`0`** | — |
+| Mapped | `0.9501` | `0.9505` | `0.9505` |
+| Exact pos recall | `0.8806` | **`0.8964`** | `0.8915` |
+| ≤5 bp recall / precision | `0.9147` / `0.9628` | **`0.9312` / `0.9797`** | `0.9200` / `0.9680` |
+| Wrong chr rate | `0.0206` | `0.0047` | `0.0023` |
+| Wrong strand rate | `0.00049` | **`0.00016`** | `0.00018` |
+| Proper pair rate | `0.9433` | `0.9492` | `0.9502` |
+| Indel op recovered | `0.8004` | `0.8903` | `0.9347` |
+| Adapter softclip recovered | `0.8907` | **`0.9116`** | `0.7539` |
+| Short-frag ≤5 bp / proper pair | `0.8971` / `0.8924` | **`0.9205` / `0.9171`** | `0.8355` / `0.8355` |
+| Duplicate F1 | `0.7007` | **`0.7016`** | `0.6967` |
+| `NM` exact match | `1.0000` | **`1.0000`** | `0.00004` |
+| `MAPQ 60` count / error rate | `56,025` / `0.02834` | **`178,936` / `0.00941`** | `179,101` / `0.01629` |
+| Cross-chr mates (total / `MAPQ >= 5`) | `1,062` / `193` | `74` / `49` | `0` / `0` |
+| **Extractor CpG β RMSE** | `0.0891` (`n=9,232`) | `0.0871` (`n=9,251`, `r=0.9703`) | `0.0773` (`n=9,070`, `r=0.9768`) |
+| Built-in pileup CpG β RMSE | `0.3193` | `0.3191` (`n=9,343`) | `0.3161` (`n=9,132`) |
 
-On `f34e947`, GoliathExtractor concordance (not methylation truth) at coverage ≥ 10 shared `20` CpG sites with β RMSE `0.0584`.
+Most of the extractor RMSE gap vs Clara remains concentrated on `chr13`: Mojo `n=457, RMSE=0.2017` vs Clara `n=237, RMSE=0.0876` (diagnostic per-chr recomputation).
 
 ---
 
-## Open Work
+## Step 3: Real WGBS Subset (`GSE261315` / `SRR28293403`, `4,000,000` reads)
 
-1. Run the three A100 benchmarks (`parabricks_sample`, focused-window simulated WGBS with GoliathExtractor bedGraphs, and `SRR28293403`) on **`f9c7c46`** (already verified locally with AOT builds on `sm_80`, `sm_90`, and `amdgpu:gfx1150`) to confirm cross-chromosome mate and `MAPQ 60` recovery and keep `0` GATK4 strict errors.
-2. Close remaining wrong-chromosome placement (`2.06%` vs. `0.23%`), indel CIGAR recovery (`80.04%` vs. `93.47%`), and `chr13` CpG β RMSE gap against truth.
-3. Align end-to-end wall-clock timing comparisons (same clock boundaries) between Mojo and Clara `pbrun fq2bam_meth`.
+Timing (`f9c7c46`, `stride=8`): `wall_s=155.961 s` (`upload=94.500 s`, `map=33.093 s`, `gpu_kernel=18.866 s`, `emit=11.560 s`, `sort_markdup=0.590 s`). Both BAMs coordinate-sorted (`0` decreases, `0` revisits).
+
+| Metric | `768a527` (stride 8) | `f34e947` (stride 3) | `f9c7c46` (stride 8) | Clara `4.7.0-1` |
+| --- | ---: | ---: | ---: | ---: |
+| Mapped | `3,777,236` (`94.43%`) | `3,849,787` (`96.24%`) | **`3,936,759` (`98.42%`)** | `3,776,608` QC-pass (`99.96%`) |
+| Properly paired | `2,846,538` (`71.16%`) | `3,742,276` (`93.56%`) | **`3,784,962` (`94.62%`)** | `3,750,528` (`99.34%`) |
+| Duplicates (`-f 1024`) | `269,756` (`6.74%`) | `260,357` (`6.51%`) | `301,503` (`7.54%`) | `288,707` (`6.58%` QC-pass) |
+| Cross-chr mates (total / `MAPQ >= 5`) | `67,970` / `46,243` | `66,552` / `34,297` | `121,952` / `66,580` | `21,388` / `5,114` |
+| `indel_cigar_rate` (sampled 100k) | `0.01457` | `0.03134` | `0.02629` | `0.10169` |
+| `nm_exact_match_rate` | `0.99998` | `1.00000` | **`1.00000`** | `0.00043` |
+| GATK `4.6.1.0` STRICT | `rc=4` (3 off-ref, 82 NM) | `rc=0` | **`rc=0`** | `rc=4` (1 platform, `4,013,749` NM) |
+
+Concordance at `min_cov=10` (not methylation truth): `6` shared CpGs, `RMSE=0.1221`, `r=0.9415` (`f34e947`: `20` shared, `RMSE=0.0584`, `r=0.9649`).
+
+---
+
+## Next Engineering Targets (in progress)
+
+1. **Fast `.amb` pre-check + parallel `_emit_bam_from_batch`:** cut `emit_s` (`133.217 s` / 74% of `map_wall_s` on `f9c7c46`) by eliminating per-base `.amb` binary searches on non-overlapping reads and parallelizing batch prep + BAM packing across 8 worker threads.
+2. **Repeat/clipped `MAPQ` calibration + stronger discordant rescue:** keep `multi_cap >= 8`, avoid early `qlen//3` jump before `second_score` is set, probe long repeats (`>= 60 bp`), tighten short single-end `MAPQ`, and raise cross-chr `pair_bonus` + reverse-direction rescue to reduce cross-chr mates (`130,410` → nearer Clara `27,338`) and the `chr13` CpG RMSE gap.
+3. **Wider indel search window:** raise `_fm_eval_indels` `max_d` from `8` to `12` bp to narrow the indel CIGAR recovery gap (`89.03%` vs `93.47%`).
