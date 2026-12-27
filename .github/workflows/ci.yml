@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
           for tgt in "" "--target-accelerator sm_80" "--target-accelerator sm_90" "--target-accelerator amdgpu:gfx942" "--target-accelerator amdgpu:gfx1150"; do
-            pixi run mojo build $tgt -I gpu-common/src -I fq2bam-meth/src \
+            pixi run mojo build $tgt -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src \
               fq2bam-meth/src/linear_mapper.mojo -o /tmp/linear_mapper
           done
 
