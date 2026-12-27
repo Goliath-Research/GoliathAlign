@@ -2502,156 +2502,156 @@ def map_fastq_fm_gpu(
                     var last_l: UInt64 = 0
                     var last_s = Int64(-1)
                     while s >= 0:
-                    var cc = Int64(codes[unsafe_offset=q_base + s])
-                    if cc > 3:
-                        break
-                    var ok: UInt64 = 0
-                    var ol: UInt64 = 0
-                    var pass_i = Int64(0)
-                    while pass_i < 2:
-                        if pass_i == 0 and k == 0:
-                            ok = 0
-                            pass_i += 1
-                            continue
-                        var kv: UInt64 = l
-                        if pass_i == 0:
-                            kv = k - 1
-                        var nocc: UInt64 = 0
-                        var k_m = Int64(kv)
-                        if k_m < 0:
-                            nocc = 0
-                        elif UInt64(k_m) == seq_len:
-                            if cc == 0:
-                                nocc = L2_1 - L2_0
-                            elif cc == 1:
-                                nocc = L2_2 - L2_1
-                            elif cc == 2:
-                                nocc = L2_3 - L2_2
+                        var cc = Int64(codes[unsafe_offset=q_base + s])
+                        if cc > 3:
+                            break
+                        var ok: UInt64 = 0
+                        var ol: UInt64 = 0
+                        var pass_i = Int64(0)
+                        while pass_i < 2:
+                            if pass_i == 0 and k == 0:
+                                ok = 0
+                                pass_i += 1
+                                continue
+                            var kv: UInt64 = l
+                            if pass_i == 0:
+                                kv = k - 1
+                            var nocc: UInt64 = 0
+                            var k_m = Int64(kv)
+                            if k_m < 0:
+                                nocc = 0
+                            elif UInt64(k_m) == seq_len:
+                                if cc == 0:
+                                    nocc = L2_1 - L2_0
+                                elif cc == 1:
+                                    nocc = L2_2 - L2_1
+                                elif cc == 2:
+                                    nocc = L2_3 - L2_2
+                                else:
+                                    nocc = L2_4 - L2_3
                             else:
-                                nocc = L2_4 - L2_3
-                        else:
-                            var kko = UInt64(k_m)
-                            if kko >= primary:
-                                kko -= 1
-                            var baseo = Int64((kko >> 7) << 4)
-                            nocc = UInt64(bwt[unsafe_offset=baseo + cc * 2]) | (
-                                UInt64(bwt[unsafe_offset=baseo + cc * 2 + 1]) << 32
-                            )
-                            var po = baseo + 8
-                            var endo = po + Int64(
-                                (
+                                var kko = UInt64(k_m)
+                                if kko >= primary:
+                                    kko -= 1
+                                var baseo = Int64((kko >> 7) << 4)
+                                nocc = UInt64(bwt[unsafe_offset=baseo + cc * 2]) | (
+                                    UInt64(bwt[unsafe_offset=baseo + cc * 2 + 1]) << 32
+                                )
+                                var po = baseo + 8
+                                var endo = po + Int64(
                                     (
-                                        (kko >> 5)
-                                        - ((kko & UInt64(0xFFFFFFFFFFFFFF80)) >> 5)
+                                        (
+                                            (kko >> 5)
+                                            - ((kko & UInt64(0xFFFFFFFFFFFFFF80)) >> 5)
+                                        )
+                                        << 1
                                     )
-                                    << 1
                                 )
-                            )
-                            while po < endo:
-                                var yo = (UInt64(bwt[unsafe_offset=po]) << 32) | UInt64(
-                                    bwt[unsafe_offset=po + 1]
-                                )
-                                var ao: UInt64
-                                var bo: UInt64
+                                while po < endo:
+                                    var yo = (UInt64(bwt[unsafe_offset=po]) << 32) | UInt64(
+                                        bwt[unsafe_offset=po + 1]
+                                    )
+                                    var ao: UInt64
+                                    var bo: UInt64
+                                    if (cc & 2) != 0:
+                                        ao = yo
+                                    else:
+                                        ao = ~yo
+                                    if (cc & 1) != 0:
+                                        bo = yo
+                                    else:
+                                        bo = ~yo
+                                    var yyo = (ao >> 1) & bo & UInt64(
+                                        0x5555555555555555
+                                    )
+                                    yyo = (yyo & UInt64(0x3333333333333333)) + (
+                                        (yyo >> 2) & UInt64(0x3333333333333333)
+                                    )
+                                    yyo = (
+                                        (yyo + (yyo >> 4))
+                                        & UInt64(0x0F0F0F0F0F0F0F0F)
+                                    ) * UInt64(0x0101010101010101)
+                                    nocc += yyo >> 56
+                                    po += 2
+                                var bitso = Int64(((~Int64(kko)) & 31) << 1)
+                                var masko: UInt64 = UInt64(0xFFFFFFFFFFFFFFFF)
+                                if bitso > 0 and bitso < 64:
+                                    masko = ~((UInt64(1) << UInt64(bitso)) - 1)
+                                var y5 = (
+                                    (UInt64(bwt[unsafe_offset=po]) << 32) | UInt64(bwt[unsafe_offset=po + 1])
+                                ) & masko
+                                var a5: UInt64
+                                var b6: UInt64
                                 if (cc & 2) != 0:
-                                    ao = yo
+                                    a5 = y5
                                 else:
-                                    ao = ~yo
+                                    a5 = ~y5
                                 if (cc & 1) != 0:
-                                    bo = yo
+                                    b6 = y5
                                 else:
-                                    bo = ~yo
-                                var yyo = (ao >> 1) & bo & UInt64(
+                                    b6 = ~y5
+                                var yy5 = (a5 >> 1) & b6 & UInt64(
                                     0x5555555555555555
                                 )
-                                yyo = (yyo & UInt64(0x3333333333333333)) + (
-                                    (yyo >> 2) & UInt64(0x3333333333333333)
+                                yy5 = (yy5 & UInt64(0x3333333333333333)) + (
+                                    (yy5 >> 2) & UInt64(0x3333333333333333)
                                 )
-                                yyo = (
-                                    (yyo + (yyo >> 4))
-                                    & UInt64(0x0F0F0F0F0F0F0F0F)
+                                yy5 = (
+                                    (yy5 + (yy5 >> 4)) & UInt64(0x0F0F0F0F0F0F0F0F)
                                 ) * UInt64(0x0101010101010101)
-                                nocc += yyo >> 56
-                                po += 2
-                            var bitso = Int64(((~Int64(kko)) & 31) << 1)
-                            var masko: UInt64 = UInt64(0xFFFFFFFFFFFFFFFF)
-                            if bitso > 0 and bitso < 64:
-                                masko = ~((UInt64(1) << UInt64(bitso)) - 1)
-                            var y5 = (
-                                (UInt64(bwt[unsafe_offset=po]) << 32) | UInt64(bwt[unsafe_offset=po + 1])
-                            ) & masko
-                            var a5: UInt64
-                            var b6: UInt64
-                            if (cc & 2) != 0:
-                                a5 = y5
-                            else:
-                                a5 = ~y5
-                            if (cc & 1) != 0:
-                                b6 = y5
-                            else:
-                                b6 = ~y5
-                            var yy5 = (a5 >> 1) & b6 & UInt64(
-                                0x5555555555555555
-                            )
-                            yy5 = (yy5 & UInt64(0x3333333333333333)) + (
-                                (yy5 >> 2) & UInt64(0x3333333333333333)
-                            )
-                            yy5 = (
-                                (yy5 + (yy5 >> 4)) & UInt64(0x0F0F0F0F0F0F0F0F)
-                            ) * UInt64(0x0101010101010101)
-                            nocc += yy5 >> 56
-                            if cc == 0:
-                                nocc -= UInt64((~Int64(kko)) & 31)
+                                nocc += yy5 >> 56
+                                if cc == 0:
+                                    nocc -= UInt64((~Int64(kko)) & 31)
 
-                        if pass_i == 0:
-                            if Int64(k) == 0:
-                                ok = 0
+                            if pass_i == 0:
+                                if Int64(k) == 0:
+                                    ok = 0
+                                else:
+                                    ok = nocc
                             else:
-                                ok = nocc
-                        else:
-                            ol = nocc
-                        pass_i += 1
-                    var Lc: UInt64 = L2_0
-                    if cc == 1:
-                        Lc = L2_1
-                    elif cc == 2:
-                        Lc = L2_2
-                    elif cc == 3:
-                        Lc = L2_3
-                    k = Lc + ok + 1
-                    l = Lc + ol
-                    if k > l:
-                        break
-                    var occ_n = Int64(l - k + 1)
-                    var mlen = e - s + 1
-                    if occ_n == 1 and mlen >= seed_len:
-                        uk = k
-                        ul = l
-                        us = s
+                                ol = nocc
+                            pass_i += 1
+                        var Lc: UInt64 = L2_0
+                        if cc == 1:
+                            Lc = L2_1
+                        elif cc == 2:
+                            Lc = L2_2
+                        elif cc == 3:
+                            Lc = L2_3
+                        k = Lc + ok + 1
+                        l = Lc + ol
+                        if k > l:
+                            break
+                        var occ_n = Int64(l - k + 1)
+                        var mlen = e - s + 1
+                        if occ_n == 1 and mlen >= seed_len:
+                            uk = k
+                            ul = l
+                            us = s
+                            found = True
+                            break
+                        if occ_n >= 1 and occ_n <= 8 and mlen >= seed_len:
+                            last_k = k
+                            last_l = l
+                            last_s = s
+                        elif occ_n >= 9 and occ_n <= 32 and mlen >= 24:
+                            last_k = k
+                            last_l = l
+                            last_s = s
+                        if mlen >= seed_len and occ_n > 32 and mlen > best_rep_mlen:
+                            best_rep_mlen = mlen
+                            best_rep_k = k
+                            best_rep_l = l
+                            best_rep_s = s
+                            best_rep_e = e
+                        if mlen >= 40 and last_s >= 0:
+                            break
+                        s -= 1
+                    if not found and last_s >= 0:
+                        uk = last_k
+                        ul = last_l
+                        us = last_s
                         found = True
-                        break
-                    if occ_n >= 1 and occ_n <= 8 and mlen >= seed_len:
-                        last_k = k
-                        last_l = l
-                        last_s = s
-                    elif occ_n >= 9 and occ_n <= 32 and mlen >= 24:
-                        last_k = k
-                        last_l = l
-                        last_s = s
-                    if mlen >= seed_len and occ_n > 32 and mlen > best_rep_mlen:
-                        best_rep_mlen = mlen
-                        best_rep_k = k
-                        best_rep_l = l
-                        best_rep_s = s
-                        best_rep_e = e
-                    if mlen >= 40 and last_s >= 0:
-                        break
-                    s -= 1
-                if not found and last_s >= 0:
-                    uk = last_k
-                    ul = last_l
-                    us = last_s
-                    found = True
                 if found:
                     var seed_unique = ul == uk
                     var hi = uk
