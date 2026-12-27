@@ -73,6 +73,15 @@ jobs:
             done
           done
 
+      - name: Mojo linear mapper compile (CPU, CUDA sm_80/sm_90, ROCm gfx942/gfx1150)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pixi/bin:$PATH"
+          for tgt in "" "--target-accelerator sm_80" "--target-accelerator sm_90" "--target-accelerator amdgpu:gfx942" "--target-accelerator amdgpu:gfx1150"; do
+            pixi run mojo build $tgt -I gpu-common/src -I fq2bam-meth/src \
+              fq2bam-meth/src/linear_mapper.mojo -o /tmp/linear_mapper
+          done
+
       - name: Pyrefly
         run: |
           set -euo pipefail

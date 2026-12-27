@@ -2,7 +2,7 @@
 
 GoliathAlign is a standalone Mojo 1.4 / MAX 27.1 alignment toolkit. It runs on Linux x86-64, Linux ARM64, and macOS Apple Silicon across CPU, NVIDIA CUDA, AMD HIP, Apple Metal, and MAX hardware plugins through Mojo `DeviceContext`. The linear aligner, `MojoFq2bamMeth`, follows the directional C→T / G→A method used by [bwa-meth](https://github.com/brentp/bwa-meth) and by NVIDIA Clara Parabricks `fq2bam_meth` using SIMD-vectorized FASTQ conversion and a pure-Mojo parallel BGZF BAM writer. The same install aligns reads to converted genome graphs (`Align` / `MojoGiraffe`), calls methylation from GAF (`MethylCall`), and runs Nanopore long-read alignment and bacterial RM-motif profiling (`MojoLongReadAlign` / `MojoMotifProfile`).
 
-The command name is `methylGrapher`. Mojo is the implementation language. The pixi workspace in [`pixi.toml`](pixi.toml) is still named `mojo-align` and records version `0.1.0`. This tree was previously published as `mojo-align`. The GitHub repository is [Goliath-Research/GoliathAlign](https://github.com/Goliath-Research/GoliathAlign).
+The canonical command name is `goliath-align` (`methylGrapher` is preserved as a compatibility shim). Mojo is the implementation language. The pixi workspace in [`pixi.toml`](pixi.toml) is still named `mojo-align` and records version `0.1.0`. This tree was previously published as `mojo-align`. The GitHub repository is [Goliath-Research/GoliathAlign](https://github.com/Goliath-Research/GoliathAlign).
 
 License: MIT ([`LICENSE`](LICENSE)). `methylgrapher/` is a methylGrapher derivative; see [`methylgrapher/LICENSE`](methylgrapher/LICENSE) and [`methylgrapher/NOTICE`](methylgrapher/NOTICE).
 
@@ -64,7 +64,7 @@ Names this tree reads first are `GOLIATH_ALIGN_*` and the directory `/opt/goliat
 | `methylgrapher/` | `methylGrapher` CLI, `Align`, methylation calling |
 | `numeric/` | DeviceContext centroid-stream kernels |
 
-Mojo include paths, also set by `bin/methylGrapher`:
+Mojo include paths, also set by `bin/goliath-align` (`bin/methylGrapher` shim):
 
 ```text
 -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I longread/src -I methylgrapher/src -I numeric/src
@@ -75,7 +75,7 @@ Mojo include paths, also set by `bin/methylGrapher`:
 `MojoFq2bamMeth` is the linear whole-genome bisulfite aligner. It is the same method class as bwa-meth and Clara Parabricks `fq2bam_meth`: convert read 1 C→T and read 2 G→A, map against a C→T reference (preferring a bwa-meth dual-strand FASTA, `${REF}.bwameth.c2t`), and emit a coordinate-sorted, duplicate-marked BAM.
 
 ```bash
-./bin/methylGrapher MojoFq2bamMeth \
+./bin/goliath-align MojoFq2bamMeth \
   -fq1 R1.fastq.gz -fq2 R2.fastq.gz -ref GRCh38.fa \
   -out_bam sample.bam -out_qc_dir sample_qc -sample_id SAMPLE \
   -device auto -t 16 -k 15

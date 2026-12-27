@@ -45,7 +45,7 @@ DeviceContext for non-CPU targets: empty/`1` `METHYLGRAPHER_GPU_REQUIRE` fails c
 ## CLI
 
 ```bash
-bin/methylGrapher MojoFq2bamMeth \
+bin/goliath-align MojoFq2bamMeth \
   -fq1 R1.fastq.gz -fq2 R2.fastq.gz -ref GRCh38.fa \
   -out_bam sample.bam -out_qc_dir sample_qc -sample_id SAMPLE \
   -device auto -t 16 -k 15 [-target_accelerator TARGET] [-bam_writer mojo|python] [--no-aot]

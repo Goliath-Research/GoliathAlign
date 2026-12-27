@@ -1,7 +1,7 @@
 # Command line
 
 ```text
-methylGrapher <command> [arguments]
+goliath-align <command> [arguments]   # methylGrapher is preserved as a compatibility shim
 ```
 
 The Python engine (`engine/cli.py`, methylGrapher 0.2.0 plus the Mojo cutover) accepts:
@@ -29,12 +29,12 @@ Flags are `-key value` (one dash, even for multi-letter names). `-t` and `-threa
 
 ## help
 
-`./bin/methylGrapher help` prints the Python help. `METHYLGRAPHER_ENGINE=mojo ./bin/methylGrapher help` prints the Mojo help, including `MojoGiraffe`. The jammy `bin/methylGrapher help` prints the Mojo help unless `METHYLGRAPHER_MCALL_ENGINE=python`.
+`./bin/goliath-align help` prints the Python help. `METHYLGRAPHER_ENGINE=mojo ./bin/goliath-align help` prints the Mojo help, including `MojoGiraffe`. The jammy `bin/methylGrapher help` prints the Mojo help unless `METHYLGRAPHER_MCALL_ENGINE=python`.
 
 ## MojoFq2bamMeth
 
 ```text
-methylGrapher MojoFq2bamMeth \
+goliath-align MojoFq2bamMeth \
   -fq1 R1.fastq.gz -fq2 R2.fastq.gz -ref ref.fa \
   -out_bam sample.bam -out_qc_dir qc -sample_id SAMPLE \
   [-t 16] [-device auto|cpu|nvidia|amd|apple|<plugin>] \

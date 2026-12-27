@@ -6,10 +6,10 @@ Science contract: directional PE → BAM + QC. See [`LINEAR_FQ2BAM_SPEC.md`](LIN
 
 ## Toy fixture
 
-From the repository root (`samtools` on `PATH`). `fq2bam-meth/scripts/run_toy_fq2bam_meth.sh` and `benchmark_fq2bam_meth.sh` look for `bin/methylGrapher` next to `scripts/`, which is the flat tree from `scripts/stage_flat_image_tree.sh`.
+From the repository root (`samtools` on `PATH`). `fq2bam-meth/scripts/run_toy_fq2bam_meth.sh` and `benchmark_fq2bam_meth.sh` look for `bin/methylGrapher` (compatibility shim) next to `scripts/`, which is the flat tree from `scripts/stage_flat_image_tree.sh`.
 
 ```bash
-./bin/methylGrapher MojoFq2bamMeth \
+./bin/goliath-align MojoFq2bamMeth \
   -fq1 fq2bam-meth/tests/data/fq2bam_fixture/R1.fastq \
   -fq2 fq2bam-meth/tests/data/fq2bam_fixture/R2.fastq \
   -ref fq2bam-meth/tests/data/fq2bam_fixture/ref.fa \
@@ -71,7 +71,7 @@ fq2bam-meth/scripts/benchmark_clara_fq2bam_meth.sh /path/to/R1.fastq.gz /path/to
 fq2bam-meth/scripts/parity_linear_parabricks_vs_mojo.sh --device nvidia
 ```
 
-`benchmark_fq2bam_meth.sh` resolves `bin/methylGrapher` as the parent of `scripts/` (the flat tree). On this checkout, call `./bin/methylGrapher MojoFq2bamMeth` as in the toy section.
+`benchmark_fq2bam_meth.sh` resolves `bin/methylGrapher` as the parent of `scripts/` (the flat tree). On this checkout, call `./bin/goliath-align MojoFq2bamMeth` as in the toy section.
 
 ## BWA-MEM mapper
 

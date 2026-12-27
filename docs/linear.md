@@ -99,7 +99,7 @@ Fetch of the public Parabricks tutorial bundle is `fq2bam-meth/scripts/fetch_par
 From the repository root, with `samtools` on `PATH`:
 
 ```bash
-./bin/methylGrapher MojoFq2bamMeth \
+./bin/goliath-align MojoFq2bamMeth \
   -fq1 fq2bam-meth/tests/data/fq2bam_fixture/R1.fastq \
   -fq2 fq2bam-meth/tests/data/fq2bam_fixture/R2.fastq \
   -ref fq2bam-meth/tests/data/fq2bam_fixture/ref.fa \
@@ -109,4 +109,4 @@ From the repository root, with `samtools` on `PATH`:
   -device cpu -k 8 -t 2
 ```
 
-`fq2bam-meth/scripts/run_toy_fq2bam_meth.sh` and `benchmark_fq2bam_meth.sh` look for `bin/methylGrapher` in the parent of `scripts/`. That layout is what `scripts/stage_flat_image_tree.sh` produces. In this checkout the parent of `fq2bam-meth/scripts/` has no `bin/`, so use the command above.
+`fq2bam-meth/scripts/run_toy_fq2bam_meth.sh` and `benchmark_fq2bam_meth.sh` look for `bin/methylGrapher` (compatibility shim) in the parent of `scripts/`. That layout is what `scripts/stage_flat_image_tree.sh` produces. In this checkout the parent of `fq2bam-meth/scripts/` has no `bin/`, so use the command above.

@@ -1,13 +1,15 @@
 # GoliathAlign Linear Parity Report (NVIDIA A100 80 GB, December 2026)
 
-**Status: open issue.** Duplicate marking on the A100 one-shot path still over-marks relative to Clara Parabricks. Full-sample Mojo marks **20,281,522** duplicates versus Clara about **11.25 million**. The runtime mechanism behind the strand-split marking is not identified. This report records the measured results and the diagnosis so far. It does not claim the duplicate gap is fixed.
+**Status: GATK4 STRICT 0-error validation achieved; accuracy & cross-chromosome mate parity in active iteration.** The December 26 duplicate-marking UAF (`20,281,522` duplicates on `7ba3e707`) is **resolved** (`b829d92`+), gapped `I`/`D` CIGARs and unconverted `.pac` + `.amb` `NM` tags are implemented (`768a527`, `f34e947`), and **`f34e947` passed GATK 4.7.0.0 `ValidateSamFile --VALIDATION_STRINGENCY STRICT` with 0 errors across all 3 BAMs** (including the full 53.3M-read `parabricks_sample`). Commit **`f9c7c46`** (HEAD) fixes the `adbaa3b` compile error and addresses `f34e947`'s `eval_cap` starvation / cross-chromosome mate regression; an A100 re-run on `f9c7c46` has **not yet been executed**.
 
-**Date:** 2026-12-26 (UTC)  
+**Dates:** 2026-12-26 to 2026-12-27 (UTC)  
 **Hardware:** RunPod Secure Cloud, NVIDIA A100-SXM4-80GB  
 **Image:** `nvcr.io/nvidia/clara/clara-parabricks:4.7.0-1`  
-**Reference:** GRCh38 `ensembl-116` primary assembly, bwameth C2T index  
-**Sample:** full NVIDIA `parabricks_sample`, `53,317,838` reads / `26,658,919` paired-end pairs  
-**Code under diagnosis:** GoliathAlign `7ba3e707685a6f3c44571ca1d86d6de58758a7f4` (PR #24)
+**Reference:** GRCh38 `ensembl-116` primary assembly, bwa-meth dual-strand C→T index  
+**Benchmarks:**
+1. Full NVIDIA `parabricks_sample` (`53,317,838` reads / `26,658,919` paired-end pairs) — speed, sorting, markdup, and structural sanity check (non-bisulfite WGS).
+2. Simulated GRCh38 WGBS truth benchmark (`benchmark_wgbs_truth.py`) — known placement, CIGAR indels, adapter clipping, `NM`, and CpG methylation truth.
+3. Real WGBS subset (`GSE261315` / `SRR28293403`, `4,000,000` reads) — mapping, proper pairing, and GoliathExtractor concordance.
 
 Companion AMD report: [`PARITY_REPORT_AMD_GFX1150_2026_12.md`](PARITY_REPORT_AMD_GFX1150_2026_12.md).
 
@@ -15,104 +17,87 @@ HIPAA note: the pipeline is built with HIPAA-aligned safeguards. Only text, JSON
 
 ---
 
-## Executive Summary
+## Executive Summary & Commit Progression
 
-Alignment parity against Clara Parabricks passed on the post-PR #23 A100 run: `compare_linear_align_parity` reported `pass=true`, absolute mapped-rate delta `0.004926`, and primary-contig Spearman `0.999231`. Mojo mapped `52,887,182` of `53,317,838` reads (`99.19%`). Clara mapped `53,058,604` (`99.68%`).
+| Commit | Change Summary | Full 53.3M `parabricks_sample` Duplicates | `sort_markdup_s` | `map_wall_s` | Cross-Chr Mates | GATK 4.7.0.0 STRICT Errors |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `7ba3e707` (PR #24, Dec 26) | GPU sort restored; ASAP-destruction UAF still active | `20,281,522` | `7.22 s` | `472.52 s` | `320,174` | not re-run |
+| `c229d92` / `c229005` (Dec 27) | Over-marking regression (`markdup_keys_canonical=26,276,329`) | `29,255,938` | `361 s` | `823 s` | — | — |
+| `f79873b` (PR #29) | Restored valid sorted baseline | `10,997,554` | `418.23 s` | `880.16 s` | — | — |
+| **`b829d92`** (Dec 27) | **Fixed Mojo ASAP-destruction UAF in GPU markdup** | **`11,246,880`** (`mate_key_mismatch=0`) | **`8.46 s`** | `414.34 s` | `55,420` | — |
+| **`768a527`** (Dec 27) | Score-based hit/rescue ranking, gapped `I`/`D` CIGARs, unconverted `.pac` `NM` (stride 8) | `11,275,362` | — | **`105.10 s`** | `55,670` | `6` off-ref CIGAR + `208` invalid `NM` |
+| **`f34e947`** (Dec 27) | `.amb` N-hole handling, contig-end clamping, backward BWT seeding, overlapping FR proper pairs (stride 3) | `11,311,191` (`mate_key_mismatch=0`) | **`9.01 s`** | `194.29 s` (wrapper `697.07 s` incl. index/QC) | `128,452` | **`0` across all 3 BAMs** |
+| `adbaa3b` (Dec 27) | Refactor introduced indentation bug in `linear_gpu_fm.mojo` | failed to compile (`15.8 s`) | — | — | — | — |
+| **`f9c7c46`** (HEAD, Dec 27) | Fixed `adbaa3b` syntax error, `e=17` `eval_cap` starvation / `best_unique` lock-out, deferred repeats, head/tail indel trigger | **pending A100 re-run** | pending | pending | pending | local AOT builds pass (`sm_80`, `sm_90`, `gfx1150`) |
 
-Duplicate marking did not reach parity. On GoliathAlign `7ba3e707`, the full-sample Mojo BAM still has **20,281,522** duplicates. Clara flagstat reports **11,250,496** QC-passed duplicates (**11,260,291** including QC-failed), about **11.25 million**. The earlier AMD `gfx1150` report recorded **11,022,352** duplicates on the same sample.
+Clara Parabricks `4.7.0-1` baseline on the full `parabricks_sample`:
+- Mapped: `53,058,604` / `53,317,838` (`99.68%`)
+- Duplicates: `11,250,496` QC-passed (`11,260,291` incl. QC-failed)
+- Cross-chromosome mates: `27,338` (`18,744 + 8,594`)
+- MAPQ 60 (primary non-dup): `49,602,159`
+- Wall clock: `152 s` (initial run) / `265.57 s` (Dec 27 rerun)
 
-An independent `samtools markdup` on the full Mojo BAM produced about **11.21 million** duplicates, close to Clara. The alignments therefore carry essentially the same duplicate signal. The extra flags are produced by Mojo's internal marker.
-
-PR #24 restored GPU sort and markdup. On the post-PR #24 full-sample run, `sort_markdup_s=7.220684461004566` and `dups_marked=20281522`. The `298 s` host-sort slowdown from PR #23 is gone. The duplicate count is unchanged. **Duplicate marking remains an open issue.**
-
----
-
-## Runs
-
-| Run | GoliathAlign | Duplicates (Mojo flagstat) | `dups_marked` | `sort_markdup_s` | Notes |
-| --- | --- | ---: | ---: | ---: | --- |
-| 2026-12-25 baseline | before PR #21 | `20,292,191` | — | — | Already over-marked before discordant mate rescue |
-| Post-fix v2 | `42b51032` (PR #22) | `20,281,522` | `0` | `9.03` | Log count wrong; BAM count high |
-| Post-fix v3 | `9469f07a` (PR #23) | `20,281,522` | `20,281,522` | `298.38` | Log fixed; host Python sort slowed markdup |
-| Duplicate diagnostic | `7ba3e707` (PR #24) | `20,281,522` | `20,281,522` | `7.22` | GPU sort restored; count unchanged |
-
-Clara, post-fix v3: flagstat duplicates `11,250,496 + 9,795`, wall about `152 s`.
-
-Post-fix v3 Mojo wall was `1,109.73 s`, including the one-time AOT build and samtools index/flagstat/stats. Post-fix v2 Mojo wall was `834.37 s`. The diagnostic full-sample Mojo map wall was `map_wall_s=472.5181298509997`.
+*(Note: `map_wall_s` measures the alignment stage only and should not be compared directly to Clara's end-to-end wall clock without matching stages; the `697.07 s` wrapper clock on `f34e947` also included a `120.72 s` index upload, indexing, and QC.)*
 
 ---
 
-## What the Extra Duplicates Look Like
+## Full `parabricks_sample` Details (`b829d92` → `f34e947`)
 
-Mate-level duplicate counts per pair on the full sample:
+- **Duplicate marking resolved:** `b829d92` eliminated the strand-split UAF bug (`20,281,522` → `11,246,880`, within `3,616` of Clara's `11,250,496`, `mate_key_mismatch=0`, coordinate-sorted BAM, `samtools index` + `quickcheck` pass). Singleton duplicates (`217,478` on `b829d92`, `180,081` on `f34e947`) remain above Clara's `113,451`.
+- **Mapped rate:** `99.25%` (`768a527`, stride 8) → `99.43%` (`f34e947`, stride 3) vs. Clara `99.68%`.
+- **GATK 4.7.0.0 STRICT validation:**
+  - Dec 19 AMD `gfx1150` baseline had `3,880,994` `INVALID_TAG_NM` errors.
+  - `768a527` reduced that to `6` off-reference CIGAR reads + `208` invalid `NM` tags.
+  - **`f34e947` achieved `0` errors on all 3 BAMs** (full 53.3M `parabricks_sample`, focused-window simulated WGBS, and real `SRR28293403`).
+- **Remaining gap addressed in `f9c7c46`:** On `f34e947` (stride 3), `MAPQ 60` fell from `37,667,685` (`768a527`) to `8,415,266`, and cross-chromosome mates rose from `55,670` to `128,452` (vs. Clara `27,338`). `f9c7c46` addresses the `eval_cap` starvation and `best_unique` lock-out behind that regression and awaits A100 verification.
 
-| Mates flagged | Mojo | Clara |
+---
+
+## Simulated WGBS Truth Benchmark (`benchmark_wgbs_truth.py`)
+
+### Whole-genome 100,000 simulated pairs (`768a527`, stride 8; no extractor bedGraph)
+
+| Metric | Mojo `768a527` | Clara `4.7.0-1` |
 | --- | ---: | ---: |
-| 0 | `11,876,174` | `20,972,048` |
-| 1 | `9,283,968` | `113,451` |
-| 2 | `5,498,777` | `5,573,420` |
+| Mapped | `99.20%` | `100.00%` |
+| Recall within 5 bp | `95.88%` | `97.35%` |
+| Indel CIGAR recovery | `86.67%` | `96.90%` |
+| Adapter clipping recovery | `62.77%` | `91.70%` |
+| `NM` tag exact match | exact | almost never exact |
+| GATK 4.7.0.0 STRICT errors | **`0`** | — |
 
-The excess equals the `9,283,968` pairs with only one mate flagged: `5,498,777 * 2 + 9,283,968 = 20,281,522`.
+### Focused-window 100,000 simulated pairs (`f34e947`, stride 3; 20 × 50 kb windows + short fragments)
 
-Those one-mate flags follow strand, not read number. `9,115,295` of them have the marked mate on the forward strand and the other mate on the reverse strand. Reverse-strand reads are almost never marked unless the forward mate is also marked.
+*(Different read set from `768a527`; do not compare the two simulated runs directly.)*
 
-Half-mapped pairs do not explain the gap. The full sample has `331,094` singletons. The December 25 baseline, before PR #21, was already at `20,292,191` duplicates, so PR #21 did not cause the over-marking. GPU radix order is also not the cause of the count: PR #23's host argsort marked the same `20,281,522`.
+| Metric | Mojo `f34e947` | Clara `4.7.0-1` |
+| --- | ---: | ---: |
+| GoliathExtractor CpG β RMSE | `0.0891` | `0.0773` |
+| Recall within 5 bp | `91.47%` | `92.00%` |
+| Indel CIGAR recovery | `80.04%` | `93.47%` |
+| Wrong-chromosome placements | `2.06%` | `0.23%` |
+| Adapter clipping recovery | **`89.07%`** | `75.39%` |
+| GATK 4.7.0.0 STRICT errors | **`0`** | — |
 
----
-
-## Small-Slice Diagnostic
-
-The first `2,000,000` pairs (`4,000,000` reads) after PR #24 did **not** show over-marking:
-
-| Source | Duplicates |
-| --- | ---: |
-| Mojo internal flagstat | `78,003` |
-| Clara flagstat | `80,983 + 52` |
-| `samtools markdup` on the Mojo slice BAM | `81,829` |
-| `samtools markdup` on the Clara slice BAM | `80,969` |
-
-The slice duplicate rate is about `2%`, far below the full sample. Slice disagreements were mostly representative swaps. A low-duplication slice does not disprove a strand-split key rule, because shared forward ends with different mate ends are rare there.
+Most chromosomes were close on CpG β RMSE; the gap was concentrated on the `chr13` window (Mojo ~`0.20` vs. Clara ~`0.09`). Mojo outperformed Clara on adapter clipping (`89.07%` vs. `75.39%`) and short-fragment placement.
 
 ---
 
-## Strand-Split Key Model
+## Real WGBS Subset (`GSE261315` / `SRR28293403`, `4,000,000` reads)
 
-The observed full-sample flags match this rule almost record for record:
+| Metric | Mojo `768a527` (stride 8) | Mojo `f34e947` (stride 3) | Clara `4.7.0-1` |
+| --- | ---: | ---: | ---: |
+| Mapped | `94.43%` | **`96.24%`** | `99.96%` (QC-passed) |
+| Properly paired | `71.16%` | **`93.56%`** | `99.34%` |
+| Cross-chromosome mates | `67,970` | `66,552` | `21,388` |
+| GATK 4.7.0.0 STRICT errors | — | **`0`** | — |
 
-- A forward-strand mapped record is keyed by its own unclipped 5' end, with the second half of the key set to `0`.
-- A reverse-strand record keeps the paired fragment key.
-- Within a key group, the representative is the best score, then the lowest pair id.
-
-Score-aware comparison against the observed flags:
-
-- Hybrid marked: `20,312,158`
-- Observed marked: `20,281,522`
-- Records agreeing: `53,237,174` of `53,317,838`
-- Records differing: `80,664`
-- Groups: `32,512,280`
-- Groups with the same marked count: `32,452,386`
-- Groups with a different marked count: `59,894`
-- Groups with identical marked sets: `32,451,504`
-
-Ignoring score and keeping only the lowest pair id still marks `20,312,158`, but record agreement falls to `49,349,422` (difference `3,968,416`). Those extra differences are mostly which record in a group is kept.
-
-A reconstruction of the intended Picard pair-key marking from the unsorted record arena marked `11,009,042` and was mate-consistent. That is close to Clara, and far from the `20,281,522` written to the BAM.
-
-The source at `7ba3e707` assigns both mates the same pair key. The runtime mechanism that makes marking follow the strand-split rule has not been identified. **This duplicate issue remains open.**
-
----
-
-## Other Remaining Gaps
-
-These were left for follow-up and are not closed by this report:
-
-- Mate mapped to a different chromosome: Mojo `320,174` versus Clara `18,744 + 8,594`.
-- MAPQ distribution of primary non-duplicate reads: Mojo `MAPQ 20–59` is `8,388,242` and `MAPQ 60` is `42,702,389`; Clara is `1,847,695` and `49,602,159`.
+On `f34e947`, GoliathExtractor concordance (not methylation truth) at coverage ≥ 10 shared `20` CpG sites with β RMSE `0.0584`.
 
 ---
 
 ## Open Work
 
-1. Find why the A100 one-shot marker behaves like the strand-split key rule even though both mates are assigned the same pair key in source.
-2. Fix that marking so full-sample duplicates land near the independent `samtools markdup` result and Clara, without giving back the restored GPU sort time.
-3. Re-verify on the full `parabricks_sample` before treating duplicate parity as passed.
+1. Run the three A100 benchmarks (`parabricks_sample`, focused-window simulated WGBS with GoliathExtractor bedGraphs, and `SRR28293403`) on **`f9c7c46`** (already verified locally with AOT builds on `sm_80`, `sm_90`, and `amdgpu:gfx1150`) to confirm cross-chromosome mate and `MAPQ 60` recovery and keep `0` GATK4 strict errors.
+2. Close remaining wrong-chromosome placement (`2.06%` vs. `0.23%`), indel CIGAR recovery (`80.04%` vs. `93.47%`), and `chr13` CpG β RMSE gap against truth.
+3. Align end-to-end wall-clock timing comparisons (same clock boundaries) between Mojo and Clara `pbrun fq2bam_meth`.

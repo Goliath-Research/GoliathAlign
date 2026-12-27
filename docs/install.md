@@ -14,7 +14,7 @@ Pixi installs Mojo / MAX (`mojo` / `max` pinned in `pixi.toml`, resolved from Mo
 curl -fsSL https://pixi.sh/install.sh | bash   # once, if pixi is not on PATH
 cd /path/to/GoliathAlign
 pixi install
-./bin/methylGrapher help
+./bin/goliath-align help
 ```
 
 On Windows with Docker Desktop (WSL2 engine), you can run either `linux-64` in WSL2 Ubuntu (set `pixi config set detached-environments true --global` so conda environments stay on native ext4) or `linux-aarch64` directly in a Docker container:
@@ -59,7 +59,7 @@ pixi run python -m pytest   # full Python suite
 pixi run help               # Mojo CLI help text
 ```
 
-Python on `PYTHONPATH` for a checkout is `methylgrapher`, `giraffe/scripts`, `giraffe/python`, `fq2bam-meth/python`, `longread/python`, and `gpu-common/python`. `bin/methylGrapher` exports that path before it starts.
+Python on `PYTHONPATH` for a checkout is `methylgrapher`, `giraffe/scripts`, `giraffe/python`, `fq2bam-meth/python`, `longread/python`, and `gpu-common/python`. `bin/goliath-align` (`bin/methylGrapher` shim) exports that path before it starts.
 
 ## Names the runtime still accepts
 

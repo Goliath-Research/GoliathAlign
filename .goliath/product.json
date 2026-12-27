@@ -3,24 +3,24 @@
   "id": "goliathalign",
   "name": "GoliathAlign",
   "tagline": "Standalone multi-platform sequence aligner in Mojo 1.4 / MAX 27.1 for bisulfite, pangenome, and Nanopore long-read methylomes via DeviceContext and MAX hardware plugins.",
-  "description": "GoliathAlign is ready for whole-genome bisulfite alignment, converted pangenome graph mapping, and Nanopore long-read bacterial methylome analysis (`MojoLongReadAlign` and `MojoMotifProfile`) from a single MIT-licensed Mojo 1.4 / MAX 27.1 toolkit. Built-in backends cover CPU, NVIDIA CUDA, AMD ROCm/HIP, and Apple Metal, while open `DeviceContext(api=...)` dispatch and explicit `-device` / `-target_accelerator` CLI flags accept MAX hardware plugins (including OpenCL, Qualcomm, and upcoming AWS Trainium, Google TPU, and Broadcom plugins). Validated directly on CPU, NVIDIA CUDA, and AMD ROCm/HIP hardware; awaits hardware availability and vendor plugin release cleanup for testing on Apple Silicon, AWS Trainium, Google TPU, and Broadcom. Install a checkout with pixi, or unpack the Ubuntu 22.04 host runtime published as release `0.1.0-jammy`.",
+  "description": "GoliathAlign is ready for whole-genome bisulfite alignment, converted pangenome graph mapping, and Nanopore long-read bacterial methylome analysis (`MojoLongReadAlign` and `MojoMotifProfile`) from a single MIT-licensed Mojo 1.4 / MAX 27.1 toolkit. Built-in backends cover CPU, NVIDIA CUDA (`sm_80`, `sm_90`), AMD ROCm/HIP (`gfx942`, `gfx1150`), and Apple Metal, while open `DeviceContext(api=...)` dispatch and explicit `-device` / `-target_accelerator` CLI flags accept MAX hardware plugins (including OpenCL, Qualcomm, and upcoming AWS Trainium, Google TPU, and Broadcom plugins). Validated directly on CPU, NVIDIA CUDA (A100 `sm_80`: 0 errors on GATK 4.7.0.0 STRICT validation across all 53.3M GRCh38 reads on `f34e947`), and AMD ROCm/HIP (`gfx1150`); awaits hardware availability and vendor plugin release cleanup for testing on Apple Silicon, AWS Trainium, Google TPU, and Broadcom. Install a checkout with pixi, run inside the unified Ubuntu 26.04 multi-arch worker container (`goliath-worker-universal`), or unpack the legacy Ubuntu 22.04 host runtime (`0.1.0-jammy`).",
   "category": "component",
   "features": [
     {
       "title": "Linear bisulfite alignment",
-      "description": "MojoFq2bamMeth uses SIMD-vectorized C→T / G→A FASTQ conversion, maps against a bwa-meth dual-strand FM-index (with k-mer and BWA-MEM modes selectable), and writes a coordinate-sorted, duplicate-marked BAM directly via pure-Mojo parallel BGZF (`linear_bgzf.mojo`), a BAI index, and Parabricks-shaped QC JSON."
+      "description": "MojoFq2bamMeth uses SIMD-vectorized C→T / G→A FASTQ conversion, maps against a bwa-meth dual-strand FM-index (with k-mer and BWA-MEM modes selectable), emits true gapped `I`/`D` CIGARs and unconverted `.pac`/`.amb` `NM` tags (0 GATK 4.7.0.0 STRICT errors on full 53.3M-read GRCh38 BAMs), and writes a coordinate-sorted, duplicate-marked BAM directly via pure-Mojo parallel BGZF (`linear_bgzf.mojo`), a BAI index, and Parabricks-shaped QC JSON. Includes simulated and real WGBS truth benchmarking (`benchmark_wgbs_truth.py`)."
     },
     {
       "title": "MAX hardware plugins & major cloud portability",
-      "description": "Validated directly on CPU, NVIDIA CUDA (sm_90), and AMD ROCm/HIP (gfx942 or explicit `-target_accelerator`), with built-in Apple Metal and open `DeviceContext(api=...)` passthrough for MAX hardware plugins (OpenCL, Qualcomm, and upcoming AWS Trainium, Google TPU, and Broadcom plugins) plus automatic host detection and cached AOT compilation—deploying across AWS, Azure, GCP, OCI, RunPod, and on-premises clusters."
+      "description": "Validated directly on CPU, NVIDIA CUDA (`sm_80`, `sm_90`), and AMD ROCm/HIP (`gfx942`, `gfx1150`, or explicit `-target_accelerator`), with built-in Apple Metal and open `DeviceContext(api=...)` passthrough for MAX hardware plugins (OpenCL, Qualcomm, and upcoming AWS Trainium, Google TPU, and Broadcom plugins) plus automatic host detection and cached AOT compilation—deploying across AWS, Azure, GCP, OCI, RunPod, and on-premises clusters."
     },
     {
       "title": "Graph alignment and methylation calls",
       "description": "Align and MojoGiraffe write GAF for C→T and G→A graphs (vg giraffe, or the Mojo Giraffe mapper). MethylCall, MergeCpG, and ConversionRate consume that GAF."
     },
     {
-      "title": "Pixi checkout and jammy runtime",
-      "description": "pixi install provides the Mojo 1.4 / MAX 27.1 toolchain (`linux-64`, `linux-aarch64`, `osx-arm64`), and `bin/methylGrapher` automatically builds cached AOT binaries when a C linker is present. Release 0.1.0-jammy is goliath-align-host-linux-amd64-jammy.tar.gz, an Ubuntu 22.04 amd64 tree with bin/methylGrapher and a bundled mojo."
+      "title": "Pixi checkout, universal container, and legacy jammy runtime",
+      "description": "pixi install provides the Mojo 1.4 / MAX 27.1 toolchain (`linux-64`, `linux-aarch64`, `osx-arm64`), and canonical `bin/goliath-align` (`bin/methylGrapher` compatibility shim) automatically builds cached AOT binaries when a C linker is present. Production deployments use the unified Ubuntu 26.04 multi-arch container (`goliath-worker-universal`); historical release `0.1.0-jammy` remains available as `goliath-align-host-linux-amd64-jammy.tar.gz`."
     },
     {
       "title": "Nanopore long-read alignment & bacterial motif profiling",
