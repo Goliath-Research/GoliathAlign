@@ -10,6 +10,7 @@ from linear_gpu_fm import (
     _compute_unconverted_nm,
     _compute_unconverted_nm_amb,
     _fm_align_score,
+    _fm_head_tail_indel_trigger,
     _fm_local_clip_scores_from_matches,
     _fm_mapq_from_hits,
     _fm_mapq_from_scores,
@@ -478,6 +479,29 @@ def _test_indel_split_span_and_unconverted_nm() raises:
     var p_oob = 105
     if _clamp_hit_to_contig(100, p_oob, sl_c, sr_c, 20, ind_c):
         print("FAIL clamp oob should reject")
+        exit(1)
+
+    # Head/tail 30 bp indel trigger catches middle-of-read indels (k=60, k=90)
+    # and rejects pure garbage where both head and tail fail.
+    var hm = 0
+    var tm = 0
+    var mid_l = List[UInt8](length=150, fill=UInt8(1))
+    for i in range(60, 150, 3):
+        mid_l[i] = UInt8(0)
+    if not _fm_head_tail_indel_trigger(mid_l, 24, hm, tm) or hm != 0 or tm <= 4:
+        print("FAIL indel_trigger left-anchored hm=", hm, "tm=", tm)
+        exit(1)
+    var mid_r = List[UInt8](length=150, fill=UInt8(1))
+    for i in range(0, 90, 3):
+        mid_r[i] = UInt8(0)
+    if not _fm_head_tail_indel_trigger(mid_r, 24, hm, tm) or hm <= 4 or tm != 0:
+        print("FAIL indel_trigger right-anchored hm=", hm, "tm=", tm)
+        exit(1)
+    var garb = List[UInt8](length=150, fill=UInt8(0))
+    for i in range(0, 150, 4):
+        garb[i] = UInt8(1)
+    if _fm_head_tail_indel_trigger(garb, 24, hm, tm):
+        print("FAIL indel_trigger garbage should reject hm=", hm, "tm=", tm)
         exit(1)
 
     _ = ref_seq

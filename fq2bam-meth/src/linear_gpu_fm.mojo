@@ -652,6 +652,40 @@ def _fm_local_clip_scores_from_matches(
     return True
 
 
+def _fm_head_tail_indel_trigger(
+    matches: List[UInt8],
+    budget: Int,
+    mut out_head_mm: Int,
+    mut out_tail_mm: Int,
+) -> Bool:
+    """Host-testable mirror of GPU head/tail 30 bp indel trigger.
+
+    Catches indels at ANY interior offset (including middle 50..100 of a 150 bp read),
+    while skipping pure garbage where both the first 30 bp and last 30 bp fail.
+    """
+    var n = len(matches)
+    var head_end = 30 if n > 30 else n
+    var tail_start = n - 30 if n > 30 else 0
+    var head_mm = 0
+    var tail_mm = 0
+    var nm_all = 0
+    var j = 0
+    while j < n:
+        if matches[j] == 0:
+            nm_all += 1
+            if j < head_end:
+                head_mm += 1
+            if j >= tail_start:
+                tail_mm += 1
+            if j >= head_end and head_mm > 4 and nm_all > budget and j < tail_start:
+                j = tail_start
+                continue
+        j += 1
+    out_head_mm = head_mm
+    out_tail_mm = tail_mm
+    return nm_all >= 3 and (head_mm <= 4 or tail_mm <= 4)
+
+
 def _fm_align_score(
     alen: Int,
     nm: Int,
@@ -2388,10 +2422,13 @@ def map_fastq_fm_gpu(
             var qlen = Int64(read_lens[unsafe_offset=rid])
             if qlen < seed_len:
                 return
-            var min_seed_alen = Int64(40) if qlen >= 60 else (Int64(30) if qlen >= 30 else qlen)
+            var min_seed_alen = Int64(35) if qlen >= 60 else (Int64(30) if qlen >= 30 else qlen)
             var budget = max_diff
             if budget < 2:
                 budget = 2
+            var score_budget = (qlen - 30) // 5
+            if score_budget > budget:
+                budget = score_budget
             if budget > qlen // 2:
                 budget = qlen // 2
             var clip_cap = max_soft
@@ -2423,26 +2460,48 @@ def map_fastq_fm_gpu(
             var best_unique = False
             var best_truncated = False
             var unique_low_nm_seen = False
-            var eval_count = Int64(0)
+            var unique_eval_count = Int64(0)
+            var multi_eval_count = Int64(0)
+            var best_rep_mlen = Int64(0)
+            var best_rep_k: UInt64 = 0
+            var best_rep_l: UInt64 = 0
+            var best_rep_s = Int64(-1)
+            var best_rep_e = Int64(-1)
 
             # Unique SMEM: left-extend from each right endpoint until occ==1.
+            # Multi-hit seeds use a separate budget and deferred repeat fallback.
             var e = seed_len - 1
-            while e < qlen:
-                var k: UInt64 = 0
-                var l = seq_len
-                var s = e
+            var in_rep_fallback = False
+            var done_search = False
+            while not done_search:
                 var uk: UInt64 = 0
                 var ul: UInt64 = 0
                 var us = Int64(-1)
+                var seed_e = e
                 var found = False
                 var seed_truncated = False
-                var last_k: UInt64 = 0
-                var last_l: UInt64 = 0
-                var last_s = Int64(-1)
-                var rep_k: UInt64 = 0
-                var rep_l: UInt64 = 0
-                var rep_s = Int64(-1)
-                while s >= 0:
+                if e >= qlen:
+                    if best_rid < 0 and best_rep_mlen >= seed_len:
+                        in_rep_fallback = True
+                        uk = best_rep_k
+                        ul = best_rep_k + UInt64(7)
+                        if ul > best_rep_l:
+                            ul = best_rep_l
+                        us = best_rep_s
+                        seed_e = best_rep_e
+                        found = True
+                        seed_truncated = True
+                    else:
+                        done_search = True
+                        break
+                else:
+                    var k: UInt64 = 0
+                    var l = seq_len
+                    var s = e
+                    var last_k: UInt64 = 0
+                    var last_l: UInt64 = 0
+                    var last_s = Int64(-1)
+                    while s >= 0:
                     var cc = Int64(codes[unsafe_offset=q_base + s])
                     if cc > 3:
                         break
@@ -2571,14 +2630,20 @@ def map_fastq_fm_gpu(
                         us = s
                         found = True
                         break
-                    if occ_n >= 1 and occ_n <= 32 and mlen >= seed_len:
+                    if occ_n >= 1 and occ_n <= 8 and mlen >= seed_len:
                         last_k = k
                         last_l = l
                         last_s = s
-                    if mlen >= 32 and occ_n > 32:
-                        rep_k = k
-                        rep_l = l
-                        rep_s = s
+                    elif occ_n >= 9 and occ_n <= 32 and mlen >= 24:
+                        last_k = k
+                        last_l = l
+                        last_s = s
+                    if mlen >= seed_len and occ_n > 32 and mlen > best_rep_mlen:
+                        best_rep_mlen = mlen
+                        best_rep_k = k
+                        best_rep_l = l
+                        best_rep_s = s
+                        best_rep_e = e
                     if mlen >= 40 and last_s >= 0:
                         break
                     s -= 1
@@ -2587,14 +2652,6 @@ def map_fastq_fm_gpu(
                     ul = last_l
                     us = last_s
                     found = True
-                elif not found and rep_s >= 0:
-                    uk = rep_k
-                    ul = rep_k + UInt64(15)
-                    if ul > rep_l:
-                        ul = rep_l
-                    us = rep_s
-                    found = True
-                    seed_truncated = True
                 if found:
                     var seed_unique = ul == uk
                     var hi = uk
@@ -2722,7 +2779,7 @@ def map_fastq_fm_gpu(
                         if sa_ok:
                             var is_rev = Int64(0)
                             var b0 = Int64(0)
-                            var plen = e - us + 1
+                            var plen = seed_e - us + 1
                             if sa_pos < l_pac:
                                 b0 = Int64(sa_pos) - us
                                 is_rev = 0
@@ -2733,7 +2790,7 @@ def map_fastq_fm_gpu(
                                 else:
                                     var fp_end = Int64(l_pac * 2 - 1 - sa_pos)
                                     var fp_start = fp_end - (plen - 1)
-                                    b0 = fp_start - (qlen - 1 - e)
+                                    b0 = fp_start - (qlen - 1 - seed_e)
                                     is_rev = 1
                             if sa_ok:
                                 # Evaluate adj==0 directly; indels are handled by _fm_eval_indels.
@@ -2761,62 +2818,97 @@ def map_fastq_fm_gpu(
                                     var coff = Int64(contig_off[unsafe_offset=crid])
                                     var clen = Int64(contig_len[unsafe_offset=crid])
                                     var local = bstart - coff
-                                    var eval_cap = Int64(16) if best_score >= qlen - 20 else Int64(36)
-                                    if (
-                                        eval_count < eval_cap
-                                        and not (crid == best_rid and local == best_pos)
-                                    ):
-                                        eval_count += 1
-                                        var sl0 = Int64(0)
-                                        var sr0 = Int64(0)
-                                        if local < 0:
-                                            sl0 = -local
-                                        if local + qlen > clen:
-                                            sr0 = local + qlen - clen
-                                        if (
-                                            sl0 + sr0 < qlen
-                                            and sl0 <= qlen // 2
-                                            and sr0 <= qlen // 2
-                                        ):
-                                            var half = qlen // 2
-                                            var nm_all = Int64(0)
-                                            var left_mm = Int64(0)
-                                            var right_mm = Int64(0)
-                                            var j = sl0
-                                            while j < qlen - sr0:
-                                                var ppos = bstart + j
-                                                var rb = _fm_pac_base(pac, ppos)
-                                                var qc = _fm_q_code(codes, q_base, qlen, is_rev, j)
-                                                if rb > 3 or qc > 3 or rb != qc:
-                                                    nm_all += 1
-                                                    if j < half:
-                                                        left_mm += 1
-                                                    else:
-                                                        right_mm += 1
-                                                    if left_mm > 6 and right_mm > 6 and nm_all > budget:
-                                                        break
-                                                j += 1
+                                    var same_best_locus = False
+                                    if crid == best_rid:
+                                        var d_same = (local + best_sl) - best_pos
+                                        if d_same < 0:
+                                            d_same = -d_same
+                                        var d_raw = local - best_pos
+                                        if d_raw < 0:
+                                            d_raw = -d_raw
+                                        if d_same <= 2 or d_raw <= 2:
+                                            same_best_locus = True
+                                    if same_best_locus:
+                                        if seed_unique and (not seed_truncated):
+                                            best_unique = True
+                                            best_truncated = False
+                                            if best_nm <= 2 and best_alen >= qlen - 4 and best_indel == 0:
+                                                unique_low_nm_seen = True
+                                    else:
+                                        var allow_eval = False
+                                        if seed_unique and (not seed_truncated):
+                                            if unique_eval_count < 24:
+                                                unique_eval_count += 1
+                                                allow_eval = True
+                                        elif seed_truncated:
+                                            allow_eval = True
+                                        else:
+                                            var multi_cap = Int64(0) if (best_unique and best_score >= qlen - 15) else Int64(24)
+                                            if multi_eval_count < multi_cap:
+                                                multi_eval_count += 1
+                                                allow_eval = True
+                                        if allow_eval:
+                                            var sl0 = Int64(0)
+                                            var sr0 = Int64(0)
+                                            if local < 0:
+                                                sl0 = -local
+                                            if local + qlen > clen:
+                                                sr0 = local + qlen - clen
                                             if (
-                                                seed_unique
-                                                and (not seed_truncated)
-                                                and sl0 == 0
-                                                and sr0 == 0
-                                                and nm_all == 0
+                                                sl0 + sr0 < qlen
+                                                and sl0 <= qlen // 2
+                                                and sr0 <= qlen // 2
                                             ):
-                                                out_rid[unsafe_offset=rid] = Int32(crid)
-                                                out_pos[unsafe_offset=rid] = UInt32(local)
-                                                out_mapq[unsafe_offset=rid] = UInt32(60)
-                                                out_flag[unsafe_offset=rid] = Int32(is_rev * 16)
-                                                out_sl[unsafe_offset=rid] = UInt32(0)
-                                                out_sr[unsafe_offset=rid] = UInt32(0)
-                                                out_nm[unsafe_offset=rid] = UInt32(0)
-                                                out_indel[unsafe_offset=rid] = UInt32(0)
-                                                return
-                                            # Candidate 1: gapless (with contig-end clipping only).
-                                            var alen0 = qlen - sl0 - sr0
-                                            if nm_all <= budget and alen0 >= min_seed_alen:
-                                                var sc_g = _fm_align_score_gpu(alen0, nm_all, sl0, sr0, UInt32(0))
-                                                if sc_g >= 30:
+                                                var end_j = qlen - sr0
+                                                var head_end = sl0 + 30
+                                                if head_end > end_j:
+                                                    head_end = end_j
+                                                var tail_start = end_j - 30
+                                                if tail_start < sl0:
+                                                    tail_start = sl0
+                                                var nm_all = Int64(0)
+                                                var head_mm = Int64(0)
+                                                var tail_mm = Int64(0)
+                                                var j = sl0
+                                                while j < end_j:
+                                                    var ppos = bstart + j
+                                                    var rb = _fm_pac_base(pac, ppos)
+                                                    var qc = _fm_q_code(codes, q_base, qlen, is_rev, j)
+                                                    if rb > 3 or qc > 3 or rb != qc:
+                                                        nm_all += 1
+                                                        if j < head_end:
+                                                            head_mm += 1
+                                                        if j >= tail_start:
+                                                            tail_mm += 1
+                                                        if (
+                                                            j >= head_end
+                                                            and head_mm > 4
+                                                            and nm_all > budget
+                                                            and j < tail_start
+                                                        ):
+                                                            j = tail_start
+                                                            continue
+                                                    j += 1
+                                                if (
+                                                    seed_unique
+                                                    and (not seed_truncated)
+                                                    and sl0 == 0
+                                                    and sr0 == 0
+                                                    and nm_all == 0
+                                                ):
+                                                    out_rid[unsafe_offset=rid] = Int32(crid)
+                                                    out_pos[unsafe_offset=rid] = UInt32(local)
+                                                    out_mapq[unsafe_offset=rid] = UInt32(60)
+                                                    out_flag[unsafe_offset=rid] = Int32(is_rev * 16)
+                                                    out_sl[unsafe_offset=rid] = UInt32(0)
+                                                    out_sr[unsafe_offset=rid] = UInt32(0)
+                                                    out_nm[unsafe_offset=rid] = UInt32(0)
+                                                    out_indel[unsafe_offset=rid] = UInt32(0)
+                                                    return
+                                                # Candidate 1: gapless (BWA-MEM -T 30 raw score floor).
+                                                var alen0 = qlen - sl0 - sr0
+                                                if nm_all <= budget and alen0 >= min_seed_alen and (alen0 - 5 * nm_all) >= 30:
+                                                    var sc_g = _fm_align_score_gpu(alen0, nm_all, sl0, sr0, UInt32(0))
                                                     if seed_unique and (not seed_truncated) and nm_all <= 2 and alen0 >= qlen - 4:
                                                         unique_low_nm_seen = True
                                                     var cand_pos_g = local + sl0
@@ -2855,20 +2947,19 @@ def map_fastq_fm_gpu(
                                                             n_at_best += 1
                                                     elif sc_g < best_score and sc_g > second_score and (crid != best_rid or dpos_g > 8):
                                                         second_score = sc_g
-                                            # Candidate 2: 1D local soft-clip (catches 15-22 bp adapters even when nm_all <= budget).
-                                            if nm_all >= 2:
-                                                var c_sl = sl0
-                                                var c_sr = sr0
-                                                var c_nm = nm_all
-                                                var clip_ok = _fm_local_clip_1d_gpu(
-                                                    pac, codes, q_base, qlen, is_rev,
-                                                    bstart, coff, clen, sl0, sr0, budget,
-                                                    c_sl, c_sr, c_nm,
-                                                )
-                                                var c_alen = qlen - c_sl - c_sr
-                                                if clip_ok and c_nm <= budget and c_alen >= min_seed_alen:
-                                                    var sc_c = _fm_align_score_gpu(c_alen, c_nm, c_sl, c_sr, UInt32(0))
-                                                    if sc_c >= 30:
+                                                # Candidate 2: 1D local soft-clip (catches 15-22 bp adapters even when nm_all <= budget).
+                                                if nm_all >= 2:
+                                                    var c_sl = sl0
+                                                    var c_sr = sr0
+                                                    var c_nm = nm_all
+                                                    var clip_ok = _fm_local_clip_1d_gpu(
+                                                        pac, codes, q_base, qlen, is_rev,
+                                                        bstart, coff, clen, sl0, sr0, budget,
+                                                        c_sl, c_sr, c_nm,
+                                                    )
+                                                    var c_alen = qlen - c_sl - c_sr
+                                                    if clip_ok and c_nm <= budget and c_alen >= min_seed_alen and (c_alen - 5 * c_nm) >= 30:
+                                                        var sc_c = _fm_align_score_gpu(c_alen, c_nm, c_sl, c_sr, UInt32(0))
                                                         var cand_pos_c = local + c_sl
                                                         var dpos_c = cand_pos_c - best_pos
                                                         if dpos_c < 0:
@@ -2905,43 +2996,46 @@ def map_fastq_fm_gpu(
                                                                 n_at_best += 1
                                                         elif sc_c < best_score and sc_c > second_score and (crid != best_rid or dpos_c > 8):
                                                             second_score = sc_c
-                                            # Candidate 3: gapped I/D indel evaluation (runs even when nm_all <= budget).
-                                            if nm_all >= 3 and (left_mm <= 6 or right_mm <= 6):
-                                                var ind_sc = best_score
-                                                var ind_snm = Int64(0)
-                                                var ind_local = local
-                                                var ind_spec = UInt32(0)
-                                                if _fm_eval_indels(
-                                                    pac, codes, q_base, qlen, is_rev,
-                                                    coff, clen, local, 0, qlen, 8, budget,
-                                                    ind_sc, ind_snm, ind_local, ind_spec,
-                                                ):
-                                                    var dpos_i = ind_local - best_pos
-                                                    if dpos_i < 0:
-                                                        dpos_i = -dpos_i
-                                                    if best_rid >= 0 and (crid != best_rid or dpos_i > 8):
-                                                        second_score = best_score
-                                                    best_score = ind_sc
-                                                    best_nm = ind_snm
-                                                    n_at_best = 1
-                                                    best_rid = crid
-                                                    best_pos = ind_local
-                                                    best_sl = 0
-                                                    best_sr = 0
-                                                    best_alen = qlen
-                                                    best_indel = ind_spec
-                                                    best_unique = seed_unique
-                                                    best_truncated = seed_truncated
-                                                    best_flag = is_rev * 16
+                                                # Candidate 3: gapped I/D indel evaluation (head/tail 30 bp trigger catches middle indels).
+                                                if nm_all >= 3 and (head_mm <= 4 or tail_mm <= 4):
+                                                    var ind_sc = best_score
+                                                    var ind_snm = Int64(0)
+                                                    var ind_local = local
+                                                    var ind_spec = UInt32(0)
+                                                    if _fm_eval_indels(
+                                                        pac, codes, q_base, qlen, is_rev,
+                                                        coff, clen, local, 0, qlen, 8, budget,
+                                                        ind_sc, ind_snm, ind_local, ind_spec,
+                                                    ):
+                                                        var dpos_i = ind_local - best_pos
+                                                        if dpos_i < 0:
+                                                            dpos_i = -dpos_i
+                                                        if best_rid >= 0 and (crid != best_rid or dpos_i > 8):
+                                                            second_score = best_score
+                                                        best_score = ind_sc
+                                                        best_nm = ind_snm
+                                                        n_at_best = 1
+                                                        best_rid = crid
+                                                        best_pos = ind_local
+                                                        best_sl = 0
+                                                        best_sr = 0
+                                                        best_alen = qlen
+                                                        best_indel = ind_spec
+                                                        best_unique = seed_unique
+                                                        best_truncated = seed_truncated
+                                                        best_flag = is_rev * 16
                         hi += 1
-                var step = seed_stride
-                if unique_low_nm_seen:
-                    var jump = qlen // 3
-                    if jump > step:
-                        step = jump
-                elif best_score >= qlen - 30 and step < 16:
-                    step = 16
-                e += step
+                if in_rep_fallback:
+                    done_search = True
+                else:
+                    var step = seed_stride
+                    if unique_low_nm_seen:
+                        var jump = qlen // 3
+                        if jump > step:
+                            step = jump
+                    elif best_score >= qlen - 30 and step < 16:
+                        step = 16
+                    e += step
 
             if best_rid >= 0:
                 var mq_i: Int64
@@ -3191,6 +3285,9 @@ def map_fastq_fm_gpu(
             var budget = max_diff
             if budget < 2:
                 budget = 2
+            var score_budget = (qlen - 30) // 5
+            if score_budget > budget:
+                budget = score_budget
             if budget > qlen // 2:
                 budget = qlen // 2
             var q_base = dst * max_len
