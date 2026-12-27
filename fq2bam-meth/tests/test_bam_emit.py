@@ -347,6 +347,22 @@ def test_reconcile_clears_split_mate_duplicate_flags():
     _ = pr
 
 
+def test_template_key_merges_swapped_mate_pair_keys():
+    from bam_emit import _picard_template_markdup_key, markdup_from_addrs
+
+    e1, e2 = 100, 200
+    dhi, hia = _u64([e1, e2, e1, e2])
+    dlo, loa = _u64([e2, e1, e2, e1])
+    sc, sca = _u32([10, 10, 10, 10])
+    pr, pra = _u32([1, 1, 0, 0])
+    assert _picard_template_markdup_key(e1, e2, e2, e1) == (e1, e2)
+    isd, ida = _u32([0, 0, 0, 0])
+    marked = markdup_from_addrs(4, hia, loa, sca, pra, ida, 0)
+    assert marked == 2
+    assert list(isd) == [1, 1, 0, 0]
+    _ = (dhi, dlo, sc, pr, marked)
+
+
 def test_unify_keys_mark_both_mates_as_pair_template_loser():
     """Fragment-end keys on mates collapse before markdup; both mates flagged."""
     from bam_emit import markdup_from_addrs
