@@ -214,3 +214,50 @@ def test_real_wgbs_pairwise_bedgraph(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert pw["shared_cpgs"] == 3
     assert pw["rmse"] < 0.05
     assert pw["pearson_r"] > 0.99
+
+
+def test_simulate_focused_windows_and_short_frags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load()
+    fa = tmp_path / "ref.fa"
+    ref_seqs = _make_synth_fasta(fa, seed=99)
+    truth_dir = tmp_path / "truth_win"
+    manifest = mod.simulate(
+        ref_path=fa,
+        out_dir=truth_dir,
+        n_pairs=250,
+        read_len=120,
+        seed=55,
+        short_frag_rate=0.25,
+        target_windows=2,
+        window_bp=1000,
+        seq_err_rate=0.0,
+    )
+    assert len(manifest["target_windows"]) == 2
+    assert manifest["window_bp"] == 1000
+    assert manifest["n_short_frag_pairs"] > 0
+    assert manifest["n_cpg_truth"] > 0
+
+    perfect_sam = _build_synthetic_sam_from_truth(mod, ref_seqs, truth_dir, perfect=True)
+
+    def fake_iter(_bam: Path, max_reads=None):
+        for line in perfect_sam.splitlines():
+            if not line or line.startswith("@"):
+                continue
+            yield line.split("\t")
+
+    monkeypatch.setattr(mod, "_iter_sam_records", fake_iter)
+    res = mod.evaluate_bam(
+        label="perfect",
+        bam=tmp_path / "perfect.bam",
+        ref=ref_seqs,
+        read_truth=mod._load_read_truth(truth_dir / "read_truth.tsv"),
+        cpg_truth=mod._load_cpg_truth(truth_dir / "cpg_truth.tsv"),
+        min_cov=5,
+    )
+    assert res["short_fragment"]["total"] > 0
+    assert res["short_fragment"]["placed_within_5bp_rate"] == pytest.approx(1.0)
+    assert res["short_fragment"]["proper_pair_rate"] == pytest.approx(1.0)
+    assert res["methylation_pileup"]["n_cpgs"] > 0
+    assert res["methylation_pileup"]["beta_rmse"] is not None

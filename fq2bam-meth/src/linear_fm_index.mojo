@@ -60,6 +60,8 @@ struct FmIndex(Copyable, Movable):
     var pac_addr: Int
     var pac_size: Int
     var contigs: List[FmContig]
+    var amb_off: List[Int]
+    var amb_len: List[Int]
     var _keep_bwt: PythonObject
     var _keep_sa: PythonObject
     var _keep_pac: PythonObject
@@ -78,6 +80,8 @@ struct FmIndex(Copyable, Movable):
         self.pac_addr = 0
         self.pac_size = 0
         self.contigs = List[FmContig]()
+        self.amb_off = List[Int]()
+        self.amb_len = List[Int]()
         self._keep_bwt = Python.none()
         self._keep_sa = Python.none()
         self._keep_pac = Python.none()
@@ -158,6 +162,49 @@ struct FmIndex(Copyable, Movable):
         fh.close()
         if UInt64(off) != self.l_pac:
             raise Error("FmIndex .ann offsets != l_pac")
+
+        # .amb (optional N-hole table: <offset> <len> <char>)
+        self.amb_off = List[Int]()
+        self.amb_len = List[Int]()
+        var amb_path = prefix + ".amb"
+        if Bool(os_mod.path.isfile(amb_path)):
+            var afh = builtins.open(amb_path, "r")
+            var ahdr = String(afh.readline()).split()
+            if len(ahdr) >= 3:
+                var n_holes = Int(ahdr[2])
+                var hi = 0
+                var prev_off = -1
+                var sorted_ok = True
+                while hi < n_holes:
+                    var line = String(afh.readline()).split()
+                    if len(line) < 2:
+                        break
+                    var h_off = Int(line[0])
+                    var h_len = Int(line[1])
+                    if h_len > 0:
+                        if h_off < prev_off:
+                            sorted_ok = False
+                        self.amb_off.append(h_off)
+                        self.amb_len.append(h_len)
+                        prev_off = h_off
+                    hi += 1
+                if not sorted_ok:
+                    # Insertion sort rare out-of-order .amb entries.
+                    var m = len(self.amb_off)
+                    var a = 1
+                    while a < m:
+                        var ko = self.amb_off[a]
+                        var kl = self.amb_len[a]
+                        var b = a - 1
+                        while b >= 0 and self.amb_off[b] > ko:
+                            self.amb_off[b + 1] = self.amb_off[b]
+                            self.amb_len[b + 1] = self.amb_len[b]
+                            b -= 1
+                        self.amb_off[b + 1] = ko
+                        self.amb_len[b + 1] = kl
+                        a += 1
+            afh.close()
+
         self.prefix = prefix
         print(
             "MojoLinear FM-index loaded seq_len=",
@@ -170,6 +217,8 @@ struct FmIndex(Copyable, Movable):
             self.n_sa,
             " contigs=",
             len(self.contigs),
+            " amb_holes=",
+            len(self.amb_off),
             " prefix=",
             prefix,
         )

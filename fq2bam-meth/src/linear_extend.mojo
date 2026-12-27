@@ -591,21 +591,53 @@ def fm_is_proper_fr_pair(
     qlen2: Int,
     max_insert: Int,
 ) -> Bool:
-    """Illumina inward FR (F1R2 or F2R1), same tid, outer insert <= max_insert."""
+    """Illumina inward FR (F1R2 / F2R1) including overlapping read-through pairs."""
     if tid1 < 0 or tid2 < 0 or tid1 != tid2:
         return False
     if (flag1 & 4) != 0 or (flag2 & 4) != 0:
         return False
     var rev1 = (flag1 & 16) != 0
     var rev2 = (flag2 & 16) != 0
+    if rev1 == rev2:
+        return False
+    var pf: Int
+    var slf: Int
+    var spanf: Int
+    var pr: Int
+    var srr: Int
+    var spanr: Int
+    if not rev1:
+        pf = pos1_0
+        slf = sl1 if sl1 > 0 else 0
+        spanf = _mapped_query_span(qlen1, sl1, sr1)
+        pr = pos2_0
+        srr = sr2 if sr2 > 0 else 0
+        spanr = _mapped_query_span(qlen2, sl2, sr2)
+    else:
+        pf = pos2_0
+        slf = sl2 if sl2 > 0 else 0
+        spanf = _mapped_query_span(qlen2, sl2, sr2)
+        pr = pos1_0
+        srr = sr1 if sr1 > 0 else 0
+        spanr = _mapped_query_span(qlen1, sl1, sr1)
+    var endf = pf + spanf
+    var endr = pr + spanr
     var orient_ok = False
-    if (not rev1) and rev2 and pos1_0 <= pos2_0:
+    if pf <= pr:
         orient_ok = True
-    elif rev1 and (not rev2) and pos2_0 <= pos1_0:
+    elif (
+        pf > pr
+        and pf < endr
+        and pf - slf <= pr + 10
+        and endf <= endr + srr + 10
+    ):
+        # Short bisulfite read-through overlap with optional adapter/5' clipping.
         orient_ok = True
     if not orient_ok:
         return False
-    var isize = _pe_insert_size_abs(pos1_0, qlen1, sl1, sr1, pos2_0, qlen2, sl2, sr2)
+    var left = pf if pf <= pr else pr
+    var right = endf if endf >= endr else endr
+    var isize = right - left
     return isize >= 0 and isize <= max_insert
 
 

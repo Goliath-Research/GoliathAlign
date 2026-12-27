@@ -209,6 +209,65 @@ def _mutate_fragment(
     return "".join(bases), coords, indel_ref_pos
 
 
+def _select_target_windows(
+    usable: Dict[str, str],
+    n_windows: int,
+    window_bp: int,
+    rng: random.Random,
+) -> List[Tuple[str, int, int]]:
+    """Deterministically pick non-N, CpG-bearing genomic windows across contigs."""
+    chrom_names = sorted(usable.keys())
+    if n_windows <= 0 or not chrom_names:
+        return []
+    candidates: List[Tuple[str, int, int]] = []
+    # Distribute windows across contigs proportionally (at least 1 per contig up to n_windows).
+    per_chrom: Dict[str, int] = {c: 0 for c in chrom_names}
+    total_len = sum(len(usable[c]) for c in chrom_names)
+    remaining = n_windows
+    for c in chrom_names:
+        if remaining <= 0:
+            break
+        share = max(1, int(round(n_windows * len(usable[c]) / total_len)))
+        take = min(share, remaining)
+        per_chrom[c] = take
+        remaining -= take
+    idx_c = 0
+    while remaining > 0:
+        per_chrom[chrom_names[idx_c % len(chrom_names)]] += 1
+        remaining -= 1
+        idx_c += 1
+
+    for chrom in chrom_names:
+        want = per_chrom[chrom]
+        if want <= 0:
+            continue
+        seq = usable[chrom]
+        clen = len(seq)
+        wlen = min(window_bp, max(600, clen - 40))
+        max_start = clen - wlen - 10
+        if max_start <= 10:
+            candidates.append((chrom, 0, clen))
+            continue
+        chosen_starts: List[int] = []
+        for slot in range(want):
+            # Spread slots across the contig, retrying near each slot to avoid N-gaps.
+            anchor = 10 + int((slot + 0.5) * max_start / want)
+            best_s = -1
+            for attempt in range(20):
+                offset = 0 if attempt == 0 else rng.randint(-max(100, wlen), max(100, wlen))
+                cand = max(10, min(max_start, anchor + offset))
+                win = seq[cand : cand + wlen]
+                if win.count("N") <= wlen * 0.02 and win.count("CG") >= 10:
+                    if all(abs(cand - prev) >= wlen // 2 for prev in chosen_starts):
+                        best_s = cand
+                        break
+            if best_s < 0:
+                best_s = max(10, min(max_start, anchor))
+            chosen_starts.append(best_s)
+            candidates.append((chrom, best_s, best_s + wlen))
+    return candidates
+
+
 def simulate(
     *,
     ref_path: Path,
@@ -222,9 +281,13 @@ def simulate(
     snp_rate: float = 0.001,
     indel_rate: float = 0.05,
     adapter_rate: float = 0.10,
+    short_frag_rate: float = 0.15,
     dup_rate: float = 0.10,
     conversion_rate: float = 0.995,
     seq_err_rate: float = 0.002,
+    target_windows: int | None = None,
+    window_bp: int = 50_000,
+    whole_genome: bool = False,
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
     chrom_filter = set(chroms) if chroms else None
@@ -237,29 +300,51 @@ def simulate(
     if not usable:
         raise ValueError(f"No usable contigs in {ref_path}")
 
+    total_usable_bp = sum(len(s) for s in usable.values())
+    if whole_genome:
+        eff_windows = 0
+    elif target_windows is None:
+        eff_windows = 20 if total_usable_bp > 50_000_000 else 0
+    else:
+        eff_windows = max(0, target_windows)
+
+    windows = _select_target_windows(usable, eff_windows, window_bp, rng)
     out_dir.mkdir(parents=True, exist_ok=True)
     beta_levels = (0.0, 0.25, 0.50, 0.75, 1.0)
     cpg_beta: Dict[Tuple[str, int], float] = {}
-    for chrom, seq in sorted(usable.items()):
-        idx = 0
-        while True:
-            idx = seq.find("CG", idx)
-            if idx < 0:
-                break
-            cpg_beta[(chrom, idx)] = rng.choice(beta_levels)
-            idx += 1
+    if windows:
+        for chrom, w_start, w_end in windows:
+            seq = usable[chrom]
+            idx = w_start
+            while True:
+                idx = seq.find("CG", idx, w_end)
+                if idx < 0:
+                    break
+                cpg_beta[(chrom, idx)] = rng.choice(beta_levels)
+                idx += 1
+    else:
+        for chrom, seq in sorted(usable.items()):
+            idx = 0
+            while True:
+                idx = seq.find("CG", idx)
+                if idx < 0:
+                    break
+                cpg_beta[(chrom, idx)] = rng.choice(beta_levels)
+                idx += 1
 
     chrom_names = sorted(usable.keys())
     chrom_weights = [len(usable[c]) for c in chrom_names]
+    win_weights = [max(1, w_end - w_start) for _c, w_start, w_end in windows]
 
     r1_path = out_dir / "R1.fastq.gz"
     r2_path = out_dir / "R2.fastq.gz"
     truth_reads_path = out_dir / "read_truth.tsv"
     truth_cpg_path = out_dir / "cpg_truth.tsv"
 
-    records_for_dup: List[Tuple[str, str, str, str, str, int, str, int, str, int, int, int]] = []
+    records_for_dup: List[Tuple[str, str, str, str, str, int, str, int, str, int, int, int, int, int]] = []
     n_indel_reads = 0
     n_adapter_reads = 0
+    n_short_frag_pairs = 0
     n_dup_pairs = 0
     indel_cpg_positions: set[Tuple[str, int]] = set()
 
@@ -283,7 +368,7 @@ def simulate(
         open(truth_reads_path, "w", encoding="utf-8") as tr_fh,
     ):
         tr_fh.write(
-            "qname\tmate\tchrom\tpos0\tstrand\tindel_op\tindel_len\tadapter_len\tis_dup\torig_pair_id\tindel_ref_pos\n"
+            "qname\tmate\tchrom\tpos0\tstrand\tindel_op\tindel_len\tadapter_len\tis_dup\torig_pair_id\tindel_ref_pos\tis_short_frag\n"
         )
         for pid in range(n_pairs):
             qname = f"sim_{pid:06d}"
@@ -301,35 +386,54 @@ def simulate(
                     _orig_qn,
                     r1_pos0,
                     r2_pos0,
-                    adapter_len,
+                    r1_adapter_len,
+                    r2_adapter_len,
+                    is_short_i,
                 ) = rng.choice(records_for_dup)
                 r1_s, r1_q = _apply_seq_err(r1_seq_raw)
                 r2_s, r2_q = _apply_seq_err(r2_seq_raw)
                 fq1.write(f"@{qname}\n{r1_s}\n+\n{r1_q}\n")
                 fq2.write(f"@{qname}\n{r2_s}\n+\n{r2_q}\n")
                 tr_fh.write(
-                    f"{qname}\t1\t{chrom}\t{r1_pos0}\t{strand}\t{r1_indel}\t{r1_ilen}\t{adapter_len}\t1\t{_orig_qn}\t-1\n"
+                    f"{qname}\t1\t{chrom}\t{r1_pos0}\t{strand}\t{r1_indel}\t{r1_ilen}\t{r1_adapter_len}\t1\t{_orig_qn}\t-1\t{is_short_i}\n"
                 )
                 tr_fh.write(
-                    f"{qname}\t2\t{chrom}\t{r2_pos0}\t{strand}\t{r2_indel}\t{r2_ilen}\t0\t1\t{_orig_qn}\t-1\n"
+                    f"{qname}\t2\t{chrom}\t{r2_pos0}\t{strand}\t{r2_indel}\t{r2_ilen}\t{r2_adapter_len}\t1\t{_orig_qn}\t-1\t{is_short_i}\n"
                 )
                 n_dup_pairs += 1
                 continue
 
-            chrom = rng.choices(chrom_names, weights=chrom_weights, k=1)[0]
+            if windows:
+                chrom, w_start, w_end = rng.choices(windows, weights=win_weights, k=1)[0]
+            else:
+                chrom = rng.choices(chrom_names, weights=chrom_weights, k=1)[0]
+                w_start = 10
+                w_end = len(usable[chrom]) - 10
             cseq = usable[chrom]
             clen = len(cseq)
-            frag_len = int(round(rng.gauss(insert_mean, insert_sd)))
-            min_frag = max(read_len + 20, 180)
-            max_frag = min(800, clen - 40)
-            if max_frag <= min_frag:
-                frag_len = min(clen - 20, read_len + 20)
+            span_len = w_end - w_start
+            is_short_frag = rng.random() < short_frag_rate
+            if is_short_frag:
+                short_lo = min(95, max(50, read_len - 55))
+                short_hi = max(short_lo, read_len - 5)
+                frag_len = rng.randint(short_lo, short_hi)
+                n_short_frag_pairs += 1
             else:
-                frag_len = max(min_frag, min(max_frag, frag_len))
-            start_max = clen - frag_len - 20
-            frag_start = 0
+                frag_len = int(round(rng.gauss(insert_mean, insert_sd)))
+                min_frag = max(read_len + 20, 180)
+                max_frag = min(800, span_len - 20)
+                if max_frag <= min_frag:
+                    frag_len = min(span_len - 20, read_len + 20)
+                else:
+                    frag_len = max(min_frag, min(max_frag, frag_len))
+            start_lo = max(10, w_start)
+            start_hi = min(clen - frag_len - 10, w_end - frag_len)
+            if start_hi <= start_lo:
+                start_lo = 10
+                start_hi = max(10, clen - frag_len - 10)
+            frag_start = start_lo
             for _ in range(25):
-                cand = rng.randint(10, max(10, start_max))
+                cand = rng.randint(start_lo, start_hi)
                 win = cseq[cand : cand + frag_len]
                 if win.count("N") <= frag_len * 0.05:
                     frag_start = cand
@@ -340,7 +444,7 @@ def simulate(
             indel_op = "none"
             indel_len = 0
             indel_offset = -1
-            if rng.random() < indel_rate:
+            if (not is_short_frag) and rng.random() < indel_rate:
                 indel_op = rng.choice(("I", "D"))
                 indel_len = rng.randint(1, 6)
                 indel_offset = rng.randint(25, max(26, min(frag_len, read_len) - 30))
@@ -348,7 +452,7 @@ def simulate(
             mut_frag, coord_map, indel_ref_pos = _mutate_fragment(
                 cseq, frag_start, frag_len, snp_rate, indel_op, indel_len, indel_offset, rng
             )
-            if len(mut_frag) < read_len:
+            if not is_short_frag and len(mut_frag) < read_len:
                 continue
 
             if indel_ref_pos >= 0:
@@ -356,36 +460,47 @@ def simulate(
                     if (chrom, p) in cpg_beta:
                         indel_cpg_positions.add((chrom, p))
 
-            adapter_len = 0
-            if rng.random() < adapter_rate:
-                adapter_len = rng.randint(15, 45)
-                n_adapter_reads += 1
-
-            # Construct bisulfite-converted template and extract R1/R2.
             bs_frag = _bisulfite_convert(
                 mut_frag, chrom, coord_map, is_ob, cpg_beta, conversion_rate, rng
             )
-            keep_len = read_len - adapter_len
-            if is_ob:
-                # OB: R1 comes from reverse-complement of 3' end; R2 is forward 5' end.
-                r1_body = _revcomp(bs_frag[len(bs_frag) - keep_len :])
-                r2_body = bs_frag[:read_len]
-                r1_pos0 = frag_start + frag_len - keep_len
-                r2_pos0 = frag_start
+            if is_short_frag:
+                # Bilateral 3' TruSeq adapter read-through when insert < read_len.
+                r1_adapter_len = max(0, read_len - len(bs_frag))
+                r2_adapter_len = max(0, read_len - len(bs_frag))
+                n_adapter_reads += 1
+                keep_len = len(bs_frag)
+                if is_ob:
+                    r1_body = _revcomp(bs_frag)
+                    r2_body = bs_frag
+                    r1_pos0 = frag_start
+                    r2_pos0 = frag_start
+                else:
+                    r1_body = bs_frag
+                    r2_body = _revcomp(bs_frag)
+                    r1_pos0 = frag_start
+                    r2_pos0 = frag_start
+                r1_raw = r1_body + TRUSEQ_ADAPTER[:r1_adapter_len]
+                r2_raw = r2_body + TRUSEQ_ADAPTER[:r2_adapter_len]
             else:
-                # OT: R1 is forward 5' end; R2 is reverse-complement of 3' end.
-                r1_body = bs_frag[:keep_len]
-                r2_body = _revcomp(bs_frag[len(bs_frag) - read_len :])
-                r1_pos0 = frag_start
-                r2_pos0 = frag_start + frag_len - read_len
+                r1_adapter_len = 0
+                r2_adapter_len = 0
+                if rng.random() < adapter_rate:
+                    r1_adapter_len = rng.randint(15, 45)
+                    n_adapter_reads += 1
+                keep_len = read_len - r1_adapter_len
+                if is_ob:
+                    r1_body = _revcomp(bs_frag[len(bs_frag) - keep_len :])
+                    r2_body = bs_frag[:read_len]
+                    r1_pos0 = frag_start + frag_len - keep_len
+                    r2_pos0 = frag_start
+                else:
+                    r1_body = bs_frag[:keep_len]
+                    r2_body = _revcomp(bs_frag[len(bs_frag) - read_len :])
+                    r1_pos0 = frag_start
+                    r2_pos0 = frag_start + frag_len - read_len
+                r1_raw = r1_body + (TRUSEQ_ADAPTER[:r1_adapter_len] if r1_adapter_len else "")
+                r2_raw = r2_body
 
-            if indel_op == "I" and (not is_ob):
-                r2_pos0 = frag_start + frag_len - read_len
-            elif indel_op == "D" and (not is_ob):
-                r2_pos0 = frag_start + frag_len - read_len
-
-            r1_raw = r1_body + (TRUSEQ_ADAPTER[:adapter_len] if adapter_len else "")
-            r2_raw = r2_body
             if indel_op != "none":
                 n_indel_reads += 1
 
@@ -394,18 +509,19 @@ def simulate(
             fq1.write(f"@{qname}\n{r1_s}\n+\n{r1_q}\n")
             fq2.write(f"@{qname}\n{r2_s}\n+\n{r2_q}\n")
 
-            r1_indel = indel_op if (not is_ob and indel_offset < keep_len) else "none"
-            r2_indel = indel_op if (is_ob and indel_offset < read_len) else "none"
+            r1_indel = indel_op if (not is_ob and indel_offset < keep_len and not is_short_frag) else "none"
+            r2_indel = indel_op if (is_ob and indel_offset < read_len and not is_short_frag) else "none"
             r1_ilen = indel_len if r1_indel != "none" else 0
             r2_ilen = indel_len if r2_indel != "none" else 0
+            is_short_i = 1 if is_short_frag else 0
             tr_fh.write(
-                f"{qname}\t1\t{chrom}\t{r1_pos0}\t{strand}\t{r1_indel}\t{r1_ilen}\t{adapter_len}\t0\t{qname}\t{indel_ref_pos if r1_indel != 'none' else -1}\n"
+                f"{qname}\t1\t{chrom}\t{r1_pos0}\t{strand}\t{r1_indel}\t{r1_ilen}\t{r1_adapter_len}\t0\t{qname}\t{indel_ref_pos if r1_indel != 'none' else -1}\t{is_short_i}\n"
             )
             tr_fh.write(
-                f"{qname}\t2\t{chrom}\t{r2_pos0}\t{strand}\t{r2_indel}\t{r2_ilen}\t0\t0\t{qname}\t{indel_ref_pos if r2_indel != 'none' else -1}\n"
+                f"{qname}\t2\t{chrom}\t{r2_pos0}\t{strand}\t{r2_indel}\t{r2_ilen}\t{r2_adapter_len}\t0\t{qname}\t{indel_ref_pos if r2_indel != 'none' else -1}\t{is_short_i}\n"
             )
             records_for_dup.append(
-                (chrom, r1_raw, r2_raw, strand, r1_indel, r1_ilen, r2_indel, r2_ilen, qname, r1_pos0, r2_pos0, adapter_len)
+                (chrom, r1_raw, r2_raw, strand, r1_indel, r1_ilen, r2_indel, r2_ilen, qname, r1_pos0, r2_pos0, r1_adapter_len, r2_adapter_len, is_short_i)
             )
 
     with open(truth_cpg_path, "w", encoding="utf-8") as cfh:
@@ -431,8 +547,13 @@ def simulate(
         "n_cpg_truth": len(cpg_beta),
         "n_indel_pairs": n_indel_reads,
         "n_adapter_pairs": n_adapter_reads,
+        "n_short_frag_pairs": n_short_frag_pairs,
         "n_dup_pairs": n_dup_pairs,
         "n_indel_window_cpgs": len(indel_cpg_positions),
+        "target_windows": [
+            {"chrom": c, "start": s, "end": e} for c, s, e in windows
+        ],
+        "window_bp": window_bp if windows else 0,
         "files": {
             "r1": str(r1_path),
             "r2": str(r2_path),
@@ -465,6 +586,7 @@ def _load_read_truth(path: Path) -> Dict[Tuple[str, int], Dict[str, Any]]:
                 "is_dup": p[8] == "1",
                 "orig_pair_id": p[9],
                 "indel_ref_pos": int(p[10]) if len(p) > 10 else -1,
+                "is_short_frag": (p[11] == "1") if len(p) > 11 else False,
             }
     return truth
 
@@ -604,6 +726,10 @@ def evaluate_bam(
     adapter_placed_5 = 0
     adapter_clipped = 0
 
+    short_total = 0
+    short_placed_5 = 0
+    short_proper = 0
+
     dup_tp = dup_fp = dup_fn = 0
     cigar_qlen_err = 0
     nm_present = 0
@@ -643,6 +769,8 @@ def evaluate_bam(
             indel_total += 1
         if tr["adapter_len"] > 0:
             adapter_total += 1
+        if tr.get("is_short_frag"):
+            short_total += 1
 
         if not is_mapped:
             continue
@@ -706,6 +834,10 @@ def evaluate_bam(
             adapter_placed_5 += 1
             if any(op == "S" and n >= max(1, tr["adapter_len"] - 5) for n, op in ops):
                 adapter_clipped += 1
+        if tr.get("is_short_frag") and placed_ok:
+            short_placed_5 += 1
+            if flag & 0x2:
+                short_proper += 1
 
         # Direct CpG pileup (non-duplicate, MAPQ >= 10)
         if (not is_dup_flag) and mapq >= 10 and seq != "*":
@@ -784,6 +916,11 @@ def evaluate_bam(
             "total": adapter_total,
             "placed_within_5bp_rate": (adapter_placed_5 / adapter_total) if adapter_total else None,
             "softclip_recovered_rate": (adapter_clipped / adapter_total) if adapter_total else None,
+        },
+        "short_fragment": {
+            "total": short_total,
+            "placed_within_5bp_rate": (short_placed_5 / short_total) if short_total else None,
+            "proper_pair_rate": (short_proper / short_total) if short_total else None,
         },
         "duplicates": {
             "tp": dup_tp,
@@ -988,9 +1125,27 @@ def main(argv: List[str] | None = None) -> int:
     ps.add_argument("--snp-rate", type=float, default=0.001)
     ps.add_argument("--indel-rate", type=float, default=0.05)
     ps.add_argument("--adapter-rate", type=float, default=0.10)
+    ps.add_argument("--short-frag-rate", type=float, default=0.15)
     ps.add_argument("--dup-rate", type=float, default=0.10)
     ps.add_argument("--conversion-rate", type=float, default=0.995)
     ps.add_argument("--seq-err-rate", type=float, default=0.002)
+    ps.add_argument(
+        "--target-windows",
+        type=int,
+        default=None,
+        help="Focus reads into N windows for ~30x CpG depth (default: 20 on >50 Mb refs, 0 on small refs)",
+    )
+    ps.add_argument(
+        "--window-bp",
+        type=int,
+        default=50_000,
+        help="Length in bp of each target window (default: 50000)",
+    )
+    ps.add_argument(
+        "--whole-genome",
+        action="store_true",
+        help="Force uniform whole-genome sampling (disable target windows)",
+    )
 
     pe = sub.add_parser("evaluate", help="Evaluate BAM(s) against simulated truth")
     pe.add_argument("--truth-dir", type=Path, required=True)
@@ -1031,9 +1186,13 @@ def main(argv: List[str] | None = None) -> int:
             snp_rate=args.snp_rate,
             indel_rate=args.indel_rate,
             adapter_rate=args.adapter_rate,
+            short_frag_rate=args.short_frag_rate,
             dup_rate=args.dup_rate,
             conversion_rate=args.conversion_rate,
             seq_err_rate=args.seq_err_rate,
+            target_windows=args.target_windows,
+            window_bp=args.window_bp,
+            whole_genome=args.whole_genome,
         )
         print(json.dumps(manifest, indent=2))
         return 0

@@ -43,4 +43,22 @@ def main():
     ):
         print("FAIL insert cap")
         exit(1)
+    # Short-fragment read-through FR: identical starts with trailing/leading adapter clips
+    if not fm_is_proper_fr_pair(
+        0, 200, 0, 0, 30, qlen, 0, 200, 16, 30, 0, qlen, max_is
+    ):
+        print("FAIL read-through same-start FR")
+        exit(1)
+    # Short-fragment read-through FR: fwd starts 5 bp past rev due to 5' clip
+    if not fm_is_proper_fr_pair(
+        0, 205, 0, 5, 25, qlen, 0, 200, 16, 25, 0, qlen, max_is
+    ):
+        print("FAIL read-through clipped FR")
+        exit(1)
+    # True outward RF overlapping without matching ends must still be rejected
+    if fm_is_proper_fr_pair(
+        0, 260, 0, 0, 0, qlen, 0, 200, 16, 0, 0, qlen, max_is
+    ):
+        print("FAIL overlapping outward RF should reject")
+        exit(1)
     print("OK linear_pe_pair")

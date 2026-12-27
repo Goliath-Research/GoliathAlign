@@ -6,7 +6,9 @@ from std.sys import argv, exit
 
 from linear_bgzf import MojoBamWriter
 from linear_gpu_fm import (
+    _clamp_hit_to_contig,
     _compute_unconverted_nm,
+    _compute_unconverted_nm_amb,
     _fm_align_score,
     _fm_local_clip_scores_from_matches,
     _fm_mapq_from_hits,
@@ -436,6 +438,48 @@ def _test_indel_split_span_and_unconverted_nm() raises:
         print("FAIL nm_rev got=", nm_rev, "want=2")
         exit(1)
 
+    # .amb N-hole handling (GATK 4.7.0.0 verified rule: N vs N == 0, N vs ACGT == 1).
+    var amb_off = List[Int]()
+    amb_off.append(7)  # positions 7,8 in contig (ref[7..8] treated as 'NN')
+    var amb_len = List[Int]()
+    amb_len.append(2)
+    var q_na = String("CGTCCGGTTAAACCGGTTGG")  # 'TC' at [7..8] vs 'NN' -> NM=2
+    var qnab = q_na.as_bytes()
+    var nm_na = _compute_unconverted_nm_amb(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0,
+        UInt32(0), Int(qnab.unsafe_ptr()), len(qnab),
+        amb_off, amb_len, 0, 1,
+    )
+    if nm_na != 2:
+        print("FAIL nm_amb_na got=", nm_na, "want=2")
+        exit(1)
+    var q_nn = String("CGNN" + "CGGTTAAACCGGTTGG")  # 'NN' at [7..8] vs 'NN' -> NM=0
+    var qnnb = q_nn.as_bytes()
+    var nm_nn = _compute_unconverted_nm_amb(
+        Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0,
+        UInt32(0), Int(qnnb.unsafe_ptr()), len(qnnb),
+        amb_off, amb_len, 0, 1,
+    )
+    if nm_nn != 0:
+        print("FAIL nm_amb_nn got=", nm_nn, "want=0")
+        exit(1)
+
+    # Contig-end clamping guard (prevents CIGAR_MAPS_OFF_REFERENCE).
+    var p_c = 90
+    var sl_c = 0
+    var sr_c = 0
+    var ind_c = _indel_pack(2, 4, 5)
+    if not _clamp_hit_to_contig(100, p_c, sl_c, sr_c, 20, ind_c):
+        print("FAIL clamp valid")
+        exit(1)
+    if p_c + _indel_ref_span(20, sl_c, sr_c, ind_c) > 100 or sr_c != 10:
+        print("FAIL clamp result p=", p_c, "sr=", sr_c, "ind=", ind_c)
+        exit(1)
+    var p_oob = 105
+    if _clamp_hit_to_contig(100, p_oob, sl_c, sr_c, 20, ind_c):
+        print("FAIL clamp oob should reject")
+        exit(1)
+
     _ = ref_seq
     _ = pac^
 
@@ -443,12 +487,16 @@ def _test_indel_split_span_and_unconverted_nm() raises:
 def _write_gatk_test_bam(bam_path: String) raises:
     var ref_seq = String(
         "ACGTACGTCCGGTTAAACCGGTTGGCCAACGTACGTACGTACGTACGTAC"
-        + "TTGGCCAACCGGTTAAACCGTAACCGGTTGGCCAACGTACGTACGTACGT"
+        + "TTGGCCAACCGGTTAAACCGTAACCGGTTGGCCAACGTACGTACGTACNN"
     )
     var f_coff = 0
     var r_coff = 0
     var pac = _build_dual_pac(ref_seq, f_coff, r_coff)
     var clen = ref_seq.byte_length()
+    var amb_off = List[Int]()
+    amb_off.append(98)
+    var amb_len = List[Int]()
+    amb_len.append(2)
     var sq_names = List[String]()
     sq_names.append(String("chr1"))
     var sq_lens = List[Int]()
@@ -477,7 +525,7 @@ def _write_gatk_test_bam(bam_path: String) raises:
     var s1 = String("AACGTCCGGTTAAACCGGTTGGTT")
     var q1 = String("IIIIIIIIIIIIIIIIIIIIIIII")
     var n1b = n1.as_bytes(); var s1b = s1.as_bytes(); var q1b = q1.as_bytes()
-    var nm1 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 2, 2, UInt32(0), Int(s1b.unsafe_ptr()), len(s1b))
+    var nm1 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 2, 2, UInt32(0), Int(s1b.unsafe_ptr()), len(s1b), amb_off, amb_len, 0, 1)
     off = _pack_bam_aln(bp, off, 65536, Int(n1b.unsafe_ptr()), len(n1b), 0, 0, 5, 60, 2, 2, Int(s1b.unsafe_ptr()), len(s1b), Int(q1b.unsafe_ptr()), len(q1b), -1, -1, 0, nm1, Int(rgb.unsafe_ptr()), len(rgb), UInt32(0))
 
     # Read 2: forward with 3I (10M3I10M) at pos0=5
@@ -486,7 +534,7 @@ def _write_gatk_test_bam(bam_path: String) raises:
     var q2 = String("IIIIIIIIIIIIIIIIIIIIIII")
     var ind2 = _indel_pack(1, 3, 10)
     var n2b = n2.as_bytes(); var s2b = s2.as_bytes(); var q2b = q2.as_bytes()
-    var nm2 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind2, Int(s2b.unsafe_ptr()), len(s2b))
+    var nm2 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind2, Int(s2b.unsafe_ptr()), len(s2b), amb_off, amb_len, 0, 1)
     off = _pack_bam_aln(bp, off, 65536, Int(n2b.unsafe_ptr()), len(n2b), 0, 0, 5, 60, 0, 0, Int(s2b.unsafe_ptr()), len(s2b), Int(q2b.unsafe_ptr()), len(q2b), -1, -1, 0, nm2, Int(rgb.unsafe_ptr()), len(rgb), ind2)
 
     # Read 3: forward with 4D (10M4D10M) at pos0=5
@@ -495,7 +543,7 @@ def _write_gatk_test_bam(bam_path: String) raises:
     var q3 = String("IIIIIIIIIIIIIIIIIIII")
     var ind3 = _indel_pack(2, 4, 10)
     var n3b = n3.as_bytes(); var s3b = s3.as_bytes(); var q3b = q3.as_bytes()
-    var nm3 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind3, Int(s3b.unsafe_ptr()), len(s3b))
+    var nm3 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 0, 0, 0, ind3, Int(s3b.unsafe_ptr()), len(s3b), amb_off, amb_len, 0, 1)
     off = _pack_bam_aln(bp, off, 65536, Int(n3b.unsafe_ptr()), len(n3b), 0, 0, 5, 60, 0, 0, Int(s3b.unsafe_ptr()), len(s3b), Int(q3b.unsafe_ptr()), len(q3b), -1, -1, 0, nm3, Int(rgb.unsafe_ptr()), len(rgb), ind3)
 
     # Read 4: reverse strand exact (pos0=5, 20M, RC of ref[5..24])
@@ -503,8 +551,28 @@ def _write_gatk_test_bam(bam_path: String) raises:
     var s4 = String("CCAACCGGTTTAACCGGACG")
     var q4 = String("IIIIIIIIIIIIIIIIIIII")
     var n4b = n4.as_bytes(); var s4b = s4.as_bytes(); var q4b = q4.as_bytes()
-    var nm4 = _compute_unconverted_nm(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 16, 0, 0, UInt32(0), Int(s4b.unsafe_ptr()), len(s4b))
+    var nm4 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, 5, 16, 0, 0, UInt32(0), Int(s4b.unsafe_ptr()), len(s4b), amb_off, amb_len, 0, 1)
     off = _pack_bam_aln(bp, off, 65536, Int(n4b.unsafe_ptr()), len(n4b), 16, 0, 5, 60, 0, 0, Int(s4b.unsafe_ptr()), len(s4b), Int(q4b.unsafe_ptr()), len(q4b), -1, -1, 0, nm4, Int(rgb.unsafe_ptr()), len(rgb), UInt32(0))
+
+    # Read 5: overlapping .amb N-hole at contig end (pos0=80, 20M, ref[98..99]='NN', read='AA' -> NM=2)
+    var n5 = String("r_nhole_a")
+    var s5 = String("GGCCAACGTACGTACGTAAA")
+    var q5 = String("IIIIIIIIIIIIIIIIIIII")
+    var n5b = n5.as_bytes(); var s5b = s5.as_bytes(); var q5b = q5.as_bytes()
+    var p5 = 80; var sl5 = 0; var sr5 = 0; var ind5 = UInt32(0)
+    _ = _clamp_hit_to_contig(clen, p5, sl5, sr5, len(s5b), ind5)
+    var nm5 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, p5, 0, sl5, sr5, ind5, Int(s5b.unsafe_ptr()), len(s5b), amb_off, amb_len, 0, 1)
+    off = _pack_bam_aln(bp, off, 65536, Int(n5b.unsafe_ptr()), len(n5b), 0, 0, p5, 60, sl5, sr5, Int(s5b.unsafe_ptr()), len(s5b), Int(q5b.unsafe_ptr()), len(q5b), -1, -1, 0, nm5, Int(rgb.unsafe_ptr()), len(rgb), ind5)
+
+    # Read 6: overlapping .amb N-hole with matching 'NN' (pos0=80, 20M -> NM=0)
+    var n6 = String("r_nhole_n")
+    var s6 = String("GGCCAACGTACGTACGTANN")
+    var q6 = String("IIIIIIIIIIIIIIIIIIII")
+    var n6b = n6.as_bytes(); var s6b = s6.as_bytes(); var q6b = q6.as_bytes()
+    var p6 = 80; var sl6 = 0; var sr6 = 0; var ind6 = UInt32(0)
+    _ = _clamp_hit_to_contig(clen, p6, sl6, sr6, len(s6b), ind6)
+    var nm6 = _compute_unconverted_nm_amb(Int(pac.unsafe_ptr()), f_coff, r_coff, clen, p6, 0, sl6, sr6, ind6, Int(s6b.unsafe_ptr()), len(s6b), amb_off, amb_len, 0, 1)
+    off = _pack_bam_aln(bp, off, 65536, Int(n6b.unsafe_ptr()), len(n6b), 0, 0, p6, 60, sl6, sr6, Int(s6b.unsafe_ptr()), len(s6b), Int(q6b.unsafe_ptr()), len(q6b), -1, -1, 0, nm6, Int(rgb.unsafe_ptr()), len(rgb), ind6)
 
     w.write_raw(Int(bp), off)
     w.close()
@@ -515,6 +583,8 @@ def _write_gatk_test_bam(bam_path: String) raises:
     _ = n2; _ = s2; _ = q2
     _ = n3; _ = s3; _ = q3
     _ = n4; _ = s4; _ = q4
+    _ = n5; _ = s5; _ = q5
+    _ = n6; _ = s6; _ = q6
     _ = ref_seq
 
 
