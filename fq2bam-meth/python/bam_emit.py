@@ -722,89 +722,70 @@ def _ordered_pair_dup_key(e1: int, e2: int) -> tuple[int, int]:
     return (e2, e1)
 
 
-def prepare_pe_dup_keys_for_markdup(
-    n: int, dhi_addr: int, dlo_addr: int, pair_addr: int
-) -> int:
-    """Unify mate dup keys before GPU or host markdup; log when any change."""
-    changed = unify_pe_dup_keys_by_pair_id(n, dhi_addr, dlo_addr, pair_addr)
-    if changed:
-        print(
-            f"MojoLinear GPU-fm dup_keys_unified={changed} n={int(n)}",
-            flush=True,
-        )
-    return changed
+def _canonical_markdup_keys_for_pair(
+    dhi: Any,
+    dlo: Any,
+    a: int,
+    b: int,
+) -> bool:
+    """Align half-mapped / fragment mate keys for markdup grouping only.
 
-
-def unify_pe_dup_keys_by_pair_id(
-    n: int, dhi_addr: int, dlo_addr: int, pair_addr: int
-) -> int:
-    """Force Picard pair / fragment keys per library template (by global pair id).
-
-    Read ends can carry distinct packed-end keys while still sharing one
-    fragment; markdup must group both mates on the same template key.
-    Returns templates rewritten.
+    Never collapses two distinct pair keys (that over-groups and over-marks).
+    Returns True when scratch keys were rewritten for template ``a``/``b``.
     """
-    n = int(n)
-    if n <= 0:
-        return 0
-    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
-    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
-    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    if int(dhi[a]) == _DUP_SENTINEL or int(dhi[b]) == _DUP_SENTINEL:
+        return False
+    if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
+        return False
+    la, lb = int(dlo[a]), int(dlo[b])
+    ha, hb = int(dhi[a]), int(dhi[b])
+    if la == 0 and lb == 0:
+        khi, klo = _ordered_pair_dup_key(ha, hb)
+    elif la == 0:
+        khi, klo = hb, lb
+    elif lb == 0:
+        khi, klo = ha, la
+    else:
+        return False
+    dhi[a] = dhi[b] = khi
+    dlo[a] = dlo[b] = klo
+    return True
+
+
+def _build_markdup_scratch_keys(
+    n: int,
+    dhi: Any,
+    dlo: Any,
+    pair: Any,
+) -> tuple[Any, Any, int]:
+    """Copy sidecar dup keys; canonicalize mates only where Picard merges ends."""
+    mdhi = (ctypes.c_uint64 * int(n))()
+    mdlo = (ctypes.c_uint64 * int(n))()
+    for i in range(int(n)):
+        mdhi[i] = int(dhi[i])
+        mdlo[i] = int(dlo[i])
     changed = 0
-    for idxs in _pe_pair_index(pair, n).values():
+    for idxs in _pe_pair_index(pair, int(n)).values():
         if len(idxs) != 2:
             continue
-        a, b = idxs[0], idxs[1]
-        if int(dhi[a]) == _DUP_SENTINEL or int(dhi[b]) == _DUP_SENTINEL:
-            continue
-        if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
-            continue
-        la, lb = int(dlo[a]), int(dlo[b])
-        ha, hb = int(dhi[a]), int(dhi[b])
-        if la == 0 and lb == 0:
-            khi, klo = _ordered_pair_dup_key(ha, hb)
-        elif la == 0:
-            khi, klo = hb, lb
-        elif lb == 0:
-            khi, klo = ha, la
-        else:
-            ka = (ha, la)
-            kb = (hb, lb)
-            khi, klo = ka if ka <= kb else kb
-        dhi[a] = dhi[b] = khi
-        dlo[a] = dlo[b] = klo
-        changed += 1
-    return changed
+        if _canonical_markdup_keys_for_pair(mdhi, mdlo, idxs[0], idxs[1]):
+            changed += 1
+    return mdhi, mdlo, changed
 
 
-def finalize_pe_dup_flags_after_scan(
-    n: int,
-    dhi_addr: int,
-    dlo_addr: int,
-    pair_addr: int,
-    is_dup_addr: int,
-) -> tuple[int, int]:
-    """Mate consistency after duplicate scan: OR same-key splits, clear orphans.
-
-    Returns ``(marked_records, cleared_orphan_flags)``.
-    """
+def reconcile_pe_duplicate_mate_flags(
+    n: int, is_dup_addr: int, pair_addr: int
+) -> int:
+    """Clear-only reconcile (orphan split flags)."""
     n = int(n)
-    if n <= 0:
-        return (0, 0)
-    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
-    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
-    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
     is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
     cleared = 0
     for idxs in _pe_pair_index(pair, n).values():
         if len(idxs) != 2:
             continue
         a, b = idxs[0], idxs[1]
         if int(is_dup[a]) == int(is_dup[b]):
-            continue
-        if int(dhi[a]) == int(dhi[b]) and int(dlo[a]) == int(dlo[b]):
-            v = int(is_dup[a]) | int(is_dup[b])
-            is_dup[a] = is_dup[b] = v
             continue
         if is_dup[a]:
             cleared += 1
@@ -812,38 +793,17 @@ def finalize_pe_dup_flags_after_scan(
             cleared += 1
         is_dup[a] = 0
         is_dup[b] = 0
-    marked = sum(int(is_dup[i]) for i in range(n))
-    return (marked, cleared)
+    return cleared
 
 
-def log_pe_markdup_finalize(
+def reconcile_pe_duplicate_mate_flags_scratch(
     n: int,
-    dhi_addr: int,
-    dlo_addr: int,
-    pair_addr: int,
     is_dup_addr: int,
+    pair_addr: int,
+    mdhi: Any,
+    mdlo: Any,
 ) -> int:
-    """After GPU dup scan: mate-consistent finalize and log stats."""
-    n = int(n)
-    marked, reconcile_cleared = finalize_pe_dup_flags_after_scan(
-        n, dhi_addr, dlo_addr, pair_addr, is_dup_addr
-    )
-    mate_key_mismatch = count_pe_mate_dup_key_mismatch(
-        n, dhi_addr, dlo_addr, pair_addr
-    )
-    print(
-        "MojoLinear GPU-fm markdup "
-        f"mate_dup_key_mismatch={mate_key_mismatch} "
-        f"reconcile_cleared={reconcile_cleared} n={n}",
-        flush=True,
-    )
-    return marked
-
-
-def reconcile_pe_duplicate_mate_flags(
-    n: int, is_dup_addr: int, pair_addr: int
-) -> int:
-    """Backward-compatible clear-only reconcile (orphan split flags)."""
+    """Mate consistency: OR when scratch canonical keys match; else clear orphans."""
     n = int(n)
     is_dup = (ctypes.c_uint32 * n).from_address(int(is_dup_addr))
     pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
@@ -853,6 +813,10 @@ def reconcile_pe_duplicate_mate_flags(
             continue
         a, b = idxs[0], idxs[1]
         if int(is_dup[a]) == int(is_dup[b]):
+            continue
+        if int(mdhi[a]) == int(mdhi[b]) and int(mdlo[a]) == int(mdlo[b]):
+            v = int(is_dup[a]) | int(is_dup[b])
+            is_dup[a] = is_dup[b] = v
             continue
         if is_dup[a]:
             cleared += 1
@@ -876,19 +840,22 @@ def markdup_from_addrs(
 ) -> int:
     """Picard-style PE markdup on one sorted batch (host reference).
 
-    Unifies template dup keys across mates, then marks losing *pair ids* inside
-    each dup-key group (not losing read rows only). Optional finalize pass
-    ORs same-key mate splits and clears orphan end-only flags.
+    Uses scratch canonical dup keys (half-mapped / fragment mates only), marks
+    losing library templates per group, then clears orphan end-only duplicate
+    flags. Sidecar dup keys in the arena are not rewritten.
     """
     n = int(n)
-    keys_unified = unify_pe_dup_keys_by_pair_id(n, dhi_addr, dlo_addr, pair_addr)
+    dhi = (ctypes.c_uint64 * n).from_address(int(dhi_addr))
+    dlo = (ctypes.c_uint64 * n).from_address(int(dlo_addr))
+    pair = (ctypes.c_uint32 * n).from_address(int(pair_addr))
+    mdhi, mdlo, keys_canonical = _build_markdup_scratch_keys(n, dhi, dlo, pair)
     is_dup = (ctypes.c_uint32 * int(n)).from_address(int(is_dup_addr))
     marked = _markdup_sorted_indices(
         n,
-        (ctypes.c_uint64 * n).from_address(int(dhi_addr)),
-        (ctypes.c_uint64 * n).from_address(int(dlo_addr)),
+        mdhi,
+        mdlo,
         (ctypes.c_uint32 * n).from_address(int(score_addr)),
-        (ctypes.c_uint32 * n).from_address(int(pair_addr)),
+        pair,
         is_dup,
         (
             (ctypes.c_uint32 * n).from_address(int(dupperm_addr))
@@ -898,15 +865,16 @@ def markdup_from_addrs(
     )
     reconcile_cleared = 0
     if pe_reconcile and n > 0:
-        marked, reconcile_cleared = finalize_pe_dup_flags_after_scan(
-            n, dhi_addr, dlo_addr, pair_addr, is_dup_addr
+        reconcile_cleared = reconcile_pe_duplicate_mate_flags_scratch(
+            n, is_dup_addr, pair_addr, mdhi, mdlo
         )
+        marked = sum(int(is_dup[i]) for i in range(n))
     mate_key_mismatch = count_pe_mate_dup_key_mismatch(
         n, dhi_addr, dlo_addr, pair_addr
     )
     print(
         "MojoLinear GPU-fm markdup "
-        f"dup_keys_unified={keys_unified} "
+        f"markdup_keys_canonical={keys_canonical} "
         f"mate_dup_key_mismatch={mate_key_mismatch} "
         f"reconcile_cleared={reconcile_cleared} n={n}",
         flush=True,

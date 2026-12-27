@@ -2,10 +2,11 @@
 #
 # LSD 8-bit radix on 64-bit keys, tiled so device working set is O(tile) not
 # O(n). Default tile = n (one shot, same as before). METHYLGRAPHER_FM_SORT_TILE
-# forces smaller tiles; host k-way merge reconstructs global order. PE dup keys are
-# unified on the host before the dup-key scan; mate flags finalized after.
+# forces smaller tiles; host k-way merge reconstructs global order. Oneshot markdup
+# uses host ``markdup_from_addrs`` after GPU coordinate sort only (no GPU dup radix);
+# tiled path marks in ``merge_into``.
 
-from std.collections import Dict, List
+from std.collections import List
 from std.memory import Pointer, unsafe_memcpy
 from std.os import getenv
 from std.sys import has_accelerator
@@ -322,21 +323,17 @@ def gpu_sort_markdup(
             tlen[ti] = nt
             ti += 1
 
+        var oneshot_host_markdup = do_markdup and dup_perm_addr == 0
+
         var h_dup = ctx.enqueue_create_host_buffer[DType.uint32](n)
         var zi = 0
         while zi < n:
             h_dup[zi] = 0
             zi += 1
 
-        if do_markdup and dup_perm_addr == 0:
-            var py_prep = Python.import_module("bam_emit")
-            _ = py_prep.prepare_pe_dup_keys_for_markdup(
-                n, dup_hi_addr, dup_lo_addr, pair_addr
-            )
-
         var t = 0
         while t < n_tiles:
-            if not do_markdup:
+            if not do_markdup or oneshot_host_markdup:
                 t += 1
                 continue
             var base = t * tile
@@ -403,7 +400,7 @@ def gpu_sort_markdup(
                 i += 1
             t += 1
 
-        if do_markdup:
+        if do_markdup and not oneshot_host_markdup:
             var merged = ctx.enqueue_create_host_buffer[DType.uint32](n)
             var head = List[Int](length=n_tiles, fill=0)
             var out_i = 0
@@ -435,25 +432,12 @@ def gpu_sort_markdup(
                 merged[out_i] = run_orig[best * tile + head[best]]
                 head[best] = head[best] + 1
                 out_i += 1
-            var first_pair = Dict[UInt32, Int]()
-            var mate_of = List[Int](length=n, fill=-1)
-            var pi = 0
-            while pi < n:
-                var pp = h_pair[pi]
-                if pp in first_pair:
-                    var pa = first_pair[pp]
-                    mate_of[pi] = pa
-                    mate_of[pa] = pi
-                else:
-                    first_pair[pp] = pi
-                pi += 1
-            var loser_set = Dict[UInt32, Bool]()
-            var orphan_set = Dict[Int, Bool]()
             var sentinel = ~UInt64(0)
             var gi = 0
             while gi < n:
                 var o0 = Int(merged[gi])
                 if h_dhi[o0] == sentinel:
+                    h_dup[o0] = 0
                     gi += 1
                     continue
                 var gj = gi + 1
@@ -476,24 +460,12 @@ def gpu_sort_markdup(
                 gk = gi
                 while gk < gj:
                     var ok2 = Int(merged[gk])
-                    var pid2 = h_pair[ok2]
-                    if pid2 != best_pair:
-                        var m = mate_of[ok2]
-                        var share = m >= 0 and h_dhi[ok2] == h_dhi[m] and h_dlo[ok2] == h_dlo[m]
-                        if share:
-                            loser_set[pid2] = True
-                        else:
-                            orphan_set[ok2] = True
+                    if h_pair[ok2] != best_pair:
+                        h_dup[ok2] = 1
+                    else:
+                        h_dup[ok2] = 0
                     gk += 1
                 gi = gj
-            var fin = 0
-            while fin < n:
-                var pidf = h_pair[fin]
-                if pidf in loser_set or fin in orphan_set:
-                    h_dup[fin] = 1
-                else:
-                    h_dup[fin] = 0
-                fin += 1
             if dup_perm_addr != 0:
                 var dpi = 0
                 var dp = Pointer[UInt32, MutAnyOrigin](
@@ -572,36 +544,39 @@ def gpu_sort_markdup(
             count=n,
         )
         var n_marked = 0
-        unsafe_memcpy(
-            dest=Pointer[UInt32, MutAnyOrigin](
-                unsafe_from_address=is_dup_addr
-            ),
-            src=h_dup.unsafe_ptr(),
-            count=n,
-        )
-        if do_markdup and dup_perm_addr == 0:
-            var py_fin = Python.import_module("bam_emit")
-            _ = py_fin.log_pe_markdup_finalize(
+        if oneshot_host_markdup:
+            var py = Python.import_module("bam_emit")
+            _ = py.markdup_from_addrs(
                 n,
                 dup_hi_addr,
                 dup_lo_addr,
+                score_addr,
                 pair_addr,
                 is_dup_addr,
+                0,
             )
             var dp_dup = Pointer[UInt32, MutAnyOrigin](
                 unsafe_from_address=is_dup_addr
             )
-            var di = 0
-            while di < n:
-                if dp_dup[unsafe_offset=di] != 0:
+            var dm = 0
+            while dm < n:
+                if dp_dup[unsafe_offset=dm] != 0:
                     n_marked += 1
-                di += 1
+                dm += 1
         else:
-            var di = 0
-            while di < n:
-                if h_dup[di] != 0:
-                    n_marked += 1
-                di += 1
+            unsafe_memcpy(
+                dest=Pointer[UInt32, MutAnyOrigin](
+                    unsafe_from_address=is_dup_addr
+                ),
+                src=h_dup.unsafe_ptr(),
+                count=n,
+            )
+            if do_markdup and dup_perm_addr == 0:
+                var di = 0
+                while di < n:
+                    if h_dup[di] != 0:
+                        n_marked += 1
+                    di += 1
         if dup_perm_addr != 0 and not do_markdup:
             var dp2 = Pointer[UInt32, MutAnyOrigin](
                 unsafe_from_address=dup_perm_addr
