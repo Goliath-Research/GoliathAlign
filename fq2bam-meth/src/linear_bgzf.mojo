@@ -6,7 +6,7 @@
 
 from max.algorithm import parallelize
 from std.collections import List, Optional
-from std.ffi import OwnedDLHandle, c_int, external_call
+from std.ffi import OwnedDLHandle, _DLCallable, c_int, external_call
 from std.memory import Pointer, unsafe_memcpy
 from std.os import getenv
 
@@ -100,12 +100,11 @@ def _compress_bgzf_chunk(
     src: Pointer[UInt8, ImmAnyOrigin],
     src_len: Int,
     mut out_block: List[UInt8],
-    zlib: OwnedDLHandle,
+    compress2: _DLCallable[c_int, _],
+    crc32_fn: _DLCallable[UInt64, _],
     level: Int,
 ) raises:
     """Wrap one chunk (<= 65280 bytes) into a complete BGZF member."""
-    var compress2 = zlib.get_function[c_int]("compress2")
-    var crc32_fn = zlib.get_function[UInt64]("crc32")
     var zbuf = List[UInt8](length=_ZBUF_CAP, fill=UInt8(0))
     var zlen = List[UInt64](length=1, fill=UInt64(_ZBUF_CAP))
     var rc = Int(
@@ -309,6 +308,8 @@ struct MojoBamWriter(Movable):
         if m == 0:
             return
         ref zlib_ref = self.zlib.value()
+        var compress2 = zlib_ref.get_function[c_int]("compress2")
+        var crc32_fn = zlib_ref.get_function[UInt64]("crc32")
         var compressed = List[List[UInt8]]()
         var errs = List[String]()
         for _ in range(m):
@@ -322,17 +323,20 @@ struct MojoBamWriter(Movable):
                 ),
                 len(ch),
                 compressed[0],
-                zlib_ref,
+                compress2,
+                crc32_fn,
                 self.level,
             )
         else:
             var pend_addr = Int(Pointer(to=self.pending))
-            var zlib_addr = Int(Pointer(to=zlib_ref))
+            var c2_addr = Int(Pointer(to=compress2))
+            var crc_addr = Int(Pointer(to=crc32_fn))
             var lvl = self.level
 
             def compress_worker(idx: Int) {
                 imm pend_addr,
-                imm zlib_addr,
+                imm c2_addr,
+                imm crc_addr,
                 imm lvl,
                 mut compressed,
                 mut errs,
@@ -341,9 +345,12 @@ struct MojoBamWriter(Movable):
                     var pp = Pointer[List[List[UInt8]], ImmAnyOrigin](
                         unsafe_from_address=pend_addr
                     )
-                    var zp = Pointer[OwnedDLHandle, ImmAnyOrigin](
-                        unsafe_from_address=zlib_addr
-                    )
+                    var c2p = Pointer[
+                        _DLCallable[c_int, origin_of(zlib_ref)], ImmAnyOrigin
+                    ](unsafe_from_address=c2_addr)
+                    var crcp = Pointer[
+                        _DLCallable[UInt64, origin_of(zlib_ref)], ImmAnyOrigin
+                    ](unsafe_from_address=crc_addr)
                     ref ch = pp[][idx]
                     _compress_bgzf_chunk(
                         Pointer[UInt8, ImmAnyOrigin](
@@ -351,7 +358,8 @@ struct MojoBamWriter(Movable):
                         ),
                         len(ch),
                         compressed[idx],
-                        zp[],
+                        c2p[],
+                        crcp[],
                         lvl,
                     )
                 except e:

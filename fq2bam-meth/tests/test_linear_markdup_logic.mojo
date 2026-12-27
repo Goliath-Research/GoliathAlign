@@ -4,7 +4,11 @@ from std.collections import List
 from std.memory import Pointer
 from std.sys import exit
 
-from linear_gpu_fm import _fm_mapq_from_hits, _picard_base_qual_score
+from linear_gpu_fm import (
+    _fm_local_clip_scores_from_matches,
+    _fm_mapq_from_hits,
+    _picard_base_qual_score,
+)
 from linear_gpu_sort import picard_markdup_from_sorted_order
 
 
@@ -147,34 +151,64 @@ def _test_markdup_logic() raises:
 
 def _test_mapq_and_qual_score():
     # Unique hits with no competing alignment (second_nm=9999)
-    if _fm_mapq_from_hits(0, 9999, 1, 150) != 60:
+    if _fm_mapq_from_hits(0, 9999, 1, 150, True) != 60:
         print("FAIL mapq unique nm=0")
         exit(1)
-    if _fm_mapq_from_hits(1, 9999, 1, 150) != 60:
+    if _fm_mapq_from_hits(1, 9999, 1, 150, True) != 60:
         print("FAIL mapq unique nm=1")
         exit(1)
-    if _fm_mapq_from_hits(2, 9999, 1, 150) != 60:
-        print("FAIL mapq unique nm=2")
-        exit(1)
-    if _fm_mapq_from_hits(5, 9999, 1, 150) != 60:
+    if _fm_mapq_from_hits(5, 9999, 1, 150, True) != 60:
         print("FAIL mapq unique nm=5")
         exit(1)
+    if _fm_mapq_from_hits(8, 9999, 1, 150, True) != 45:
+        print("FAIL mapq unique nm=8")
+        exit(1)
+    # Non-unique seed without confirmed margin is capped at 40
+    if _fm_mapq_from_hits(1, 9999, 1, 150, False) != 40:
+        print("FAIL mapq non-unique seed")
+        exit(1)
     # Multi-mapper ties
-    if _fm_mapq_from_hits(0, 0, 2, 150) != 0:
+    if _fm_mapq_from_hits(0, 0, 2, 150, True) != 0:
         print("FAIL mapq tie")
         exit(1)
     # Margin scaling (second_nm - best_nm) * 15 capped at 60
-    if _fm_mapq_from_hits(1, 2, 1, 150) != 15:
+    if _fm_mapq_from_hits(1, 2, 1, 150, True) != 15:
         print("FAIL mapq diff=1")
         exit(1)
-    if _fm_mapq_from_hits(1, 3, 1, 150) != 30:
+    if _fm_mapq_from_hits(1, 3, 1, 150, True) != 30:
         print("FAIL mapq diff=2")
         exit(1)
-    if _fm_mapq_from_hits(1, 4, 1, 150) != 45:
+    if _fm_mapq_from_hits(1, 4, 1, 150, True) != 45:
         print("FAIL mapq diff=3")
         exit(1)
-    if _fm_mapq_from_hits(1, 5, 1, 150) != 60:
+    if _fm_mapq_from_hits(1, 5, 1, 150, True) != 60:
         print("FAIL mapq diff=4")
+        exit(1)
+    # 1D local soft-clip (+1 match, -4 mismatch, T=30, alen>=30):
+    # 105 bp good prefix with 1 mismatch (score = 104 - 4 = 100) + 45 bp garbage tail
+    # containing incidental matches every 4th base (must NOT stop clipping!).
+    var m = List[UInt8](length=150, fill=UInt8(0))
+    for i in range(105):
+        m[i] = UInt8(1)
+    m[50] = UInt8(0)
+    for i in range(105, 150):
+        if (i - 105) % 4 == 2:
+            m[i] = UInt8(1)
+    var c_sl = 0
+    var c_sr = 0
+    var c_nm = 0
+    var c_sc = 0
+    var ok = _fm_local_clip_scores_from_matches(m, c_sl, c_sr, c_nm, c_sc)
+    if not ok or c_sl != 0 or c_sr != 45 or c_nm != 1 or c_sc != 100:
+        print("FAIL local_clip tail ok=", ok, "sl=", c_sl, "sr=", c_sr, "nm=", c_nm, "sc=", c_sc)
+        exit(1)
+    # Garbage read fails T=30
+    var g = List[UInt8](length=150, fill=UInt8(0))
+    for i in range(0, 150, 4):
+        g[i] = UInt8(1)
+    var g_ok = _fm_local_clip_scores_from_matches(g, c_sl, c_sr, c_nm, c_sc)
+    if g_ok or c_sc >= 30:
+        print("FAIL local_clip garbage ok=", g_ok, "sc=", c_sc)
         exit(1)
     # Picard base quality score: only Phred >= 15 (ASCII >= 48) summed.
     # '!' (33 -> Q0), '/' (47 -> Q14), '0' (48 -> Q15), 'I' (73 -> Q40)

@@ -358,7 +358,7 @@ class BamArena:
         if self._arena_fh is None:
             assert self._arena_path is not None
             self._arena_fh = open(self._arena_path, "wb+", buffering=8 * 1024 * 1024)
-        self._arena_fh.write(ctypes.string_at(int(addr), n))
+        self._arena_fh.write(memoryview((ctypes.c_ubyte * n).from_address(int(addr))))
         self._n += n
         return idx
 
