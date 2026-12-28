@@ -4,7 +4,7 @@ GoliathAlign is a standalone Mojo 1.4 / MAX 27.1 toolkit for bisulfite, pangenom
 
 The linear command, `MojoFq2bamMeth`, maps a paired FASTQ against a C→T reference the way [bwa-meth](https://github.com/brentp/bwa-meth) and NVIDIA Clara Parabricks `fq2bam_meth` do, using SIMD FASTQ conversion and a pure-Mojo parallel BGZF BAM writer plus a QC JSON report. `Align` and `MojoGiraffe` map reads onto C→T and G→A genome graphs and write GAF; `MethylCall` turns that GAF into per-cytosine methylation counts; `MojoLongReadAlign` and `MojoMotifProfile` handle Nanopore long-read alignment and bacterial RM motif discovery.
 
-Install a checkout with pixi, run inside the unified Ubuntu 26.04 multi-arch container (`goliath-worker-universal`), or unpack the historical Ubuntu 22.04 host runtime from release `0.1.0-jammy`. The canonical command is `goliath-align` (`methylGrapher` is preserved as a compatibility shim).
+Install a checkout with pixi, run inside the unified Ubuntu 26.04 multi-arch container (`goliath-worker`), or unpack the historical Ubuntu 22.04 host runtime from release `0.1.0-jammy`. The canonical command is `goliath-align` (`methylGrapher` is preserved as a compatibility shim).
 
 | Topic | Page |
 |-------|------|

@@ -1,6 +1,6 @@
 # Release 0.1.0-jammy
 
-> **Note:** Production worker deployments now use the unified Ubuntu 26.04 multi-arch container (`goliath-worker-universal`, with canonical `goliath-align` CLI) in `GoliathOmics/deploy/workers/image/Dockerfile.universal`. This page documents the historical Ubuntu 22.04 host-runtime tarball.
+> **Note:** Production worker deployments now use the unified Ubuntu 26.04 multi-arch container (`goliath-worker`, with canonical `goliath-align` CLI) in `GoliathOmics/deploy/workers/image/Dockerfile.universal`. This page documents the historical Ubuntu 22.04 host-runtime tarball.
 
 Release **0.1.0-jammy** provides the Ubuntu 22.04 (Jammy) Linux host runtimes (`amd64` and `arm64`). The GitHub release tag is `v0.1.0-jammy`. The asset names are:
 
