@@ -33,7 +33,65 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, Mapping, MutableMapping, NamedTuple, Optional
+
+def _load_goliath_runtime():
+    try:
+        from goliath_runtime import (
+            apply_subprocess_env_utf8,
+            bootstrap_cli_runtime,
+            popen_utf8,
+            subprocess_run_text,
+        )
+
+        return (
+            apply_subprocess_env_utf8,
+            bootstrap_cli_runtime,
+            popen_utf8,
+            subprocess_run_text,
+        )
+    except ImportError:
+        from engine.goliath_runtime import (
+            apply_subprocess_env_utf8,
+            bootstrap_cli_runtime,
+            popen_utf8,
+            subprocess_run_text,
+        )
+
+        return (
+            apply_subprocess_env_utf8,
+            bootstrap_cli_runtime,
+            popen_utf8,
+            subprocess_run_text,
+        )
+
+
+try:
+    (
+        apply_subprocess_env_utf8,
+        bootstrap_cli_runtime,
+        popen_utf8,
+        subprocess_run_text,
+    ) = _load_goliath_runtime()
+    bootstrap_cli_runtime()
+except ImportError:
+
+    def apply_subprocess_env_utf8(env):  # type: ignore[no-redef]
+        return dict(env if env is not None else os.environ)
+
+    def subprocess_run_text(text: bool = True, **extra):  # type: ignore[no-redef]
+        out = dict(extra)
+        if text:
+            out["text"] = True
+            out.setdefault("encoding", "utf-8")
+            out.setdefault("errors", "replace")
+        return out
+
+    def popen_utf8(args, **kwargs):  # type: ignore[no-redef]
+        return subprocess.Popen(list(args), **kwargs)
+
+    def bootstrap_cli_runtime(**_kw):  # type: ignore[no-redef]
+        pass
 
 
 def _open_text(path: Path):
@@ -166,7 +224,9 @@ def _run(cmd: List[str], log_path: Path) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write("COMMAND: " + " ".join(cmd) + "\n")
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd, capture_output=True, check=False, **subprocess_run_text()
+        )
         if proc.stdout:
             log.write(proc.stdout)
         if proc.stderr:
@@ -557,6 +617,132 @@ def _mojo_bin() -> List[str]:
     raise RuntimeError("mojo / pixi not found (required for Mojo linear mapper)")
 
 
+def _nvidia_smi_compute_cap_rows() -> List[tuple[str, str, str]]:
+    """Return ``(index, uuid, compute_cap)`` rows from ``nvidia-smi`` (all physical GPUs)."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if not nvidia_smi:
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                nvidia_smi,
+                "--query-gpu=index,uuid,compute_cap",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            **subprocess_run_text(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    rows: List[tuple[str, str, str]] = []
+    for line in (proc.stdout or "").strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        rows.append((parts[0], parts[1], parts[2]))
+    return rows
+
+
+def _digits_from_compute_cap(raw: str) -> str:
+    cc = raw.strip().replace(".", "")
+    digits = "".join(ch for ch in cc if ch.isdigit())
+    return digits if digits else ""
+
+
+def _nvidia_smi_compute_cap_for_id(gpu_id: str) -> str:
+    """Query ``compute_cap`` for one ``nvidia-smi -i`` selector (index, UUID, or MIG id)."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if not nvidia_smi or not gpu_id.strip():
+        return ""
+    try:
+        proc = subprocess.run(
+            [
+                nvidia_smi,
+                "-i",
+                gpu_id.strip(),
+                "--query-gpu=compute_cap",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            **subprocess_run_text(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return ""
+    return _digits_from_compute_cap(line[0])
+
+
+def _select_nvidia_row_for_visible_device(
+    rows: List[tuple[str, str, str]],
+) -> tuple[str, str, str] | None:
+    """Pick the physical GPU that becomes CUDA ordinal 0 under ``CUDA_VISIBLE_DEVICES``."""
+    if not rows:
+        return None
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not visible:
+        return rows[0]
+    first = visible.split(",")[0].strip()
+    if not first:
+        return None
+    if first.isdigit():
+        for row in rows:
+            if row[0] == first:
+                return row
+        return None
+    needle = first.lower()
+    for row in rows:
+        uuid = row[1].lower()
+        # Match GPU UUID / abbreviation, or parent UUID embedded in legacy
+        # ``MIG-GPU-<uuid>/<gi>/<ci>`` visibility strings.
+        if (
+            uuid == needle
+            or uuid.endswith(needle)
+            or needle in uuid
+            or uuid in needle
+        ):
+            return row
+    return None
+
+
+def _detect_nvidia_compute_cap() -> str:
+    """Return compute capability digits for the CUDA-visible GPU (ordinal 0).
+
+    Honors ``CUDA_VISIBLE_DEVICES``: ``nvidia-smi`` lists physical GPUs, so the
+    first CSV line is not always the device this process will open. MIG device
+    UUIDs (``MIG-...``) are resolved via ``nvidia-smi -i``, with a fallback that
+    matches a parent GPU UUID embedded in legacy MIG visibility strings.
+    """
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    first = visible.split(",")[0].strip() if visible else ""
+    if first.upper().startswith("MIG"):
+        cap = _nvidia_smi_compute_cap_for_id(first)
+        if cap:
+            return cap
+        rows = _nvidia_smi_compute_cap_rows()
+        selected = _select_nvidia_row_for_visible_device(rows)
+        if selected is not None:
+            return _digits_from_compute_cap(selected[2])
+        if rows:
+            return _digits_from_compute_cap(rows[0][2])
+        return ""
+
+    rows = _nvidia_smi_compute_cap_rows()
+    selected = _select_nvidia_row_for_visible_device(rows)
+    if selected is None:
+        return ""
+    return _digits_from_compute_cap(selected[2])
+
+
 def _detect_amdgpu_arch() -> str:
     """Detect local AMD GPU ISA (e.g. ``gfx1150``, ``gfx942``) from ``rocminfo``."""
     rocminfo = shutil.which("rocminfo")
@@ -566,9 +752,9 @@ def _detect_amdgpu_arch() -> str:
         proc = subprocess.run(
             [rocminfo],
             capture_output=True,
-            text=True,
             timeout=10,
             check=False,
+            **subprocess_run_text(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -600,7 +786,34 @@ def _mojo_target_accelerator_args(
         return ["--target-accelerator", target]
     if d in {"apple", "metal"}:
         return ["--target-accelerator", "apple-m"]
+    # ``auto`` / empty must not pin NVIDIA: Mojo ``select_device("auto")`` may
+    # open AMD/Apple/plugin after a failed CUDA DeviceContext probe.
+    if d in {"nvidia", "cuda"}:
+        cc = _detect_nvidia_compute_cap()
+        if cc:
+            return ["--target-accelerator", f"nvidia:sm_{cc}"]
     return []
+
+
+def _apply_accel_target_env(
+    env: Dict[str, str], tgt: str, device: str
+) -> None:
+    """Mirror ``--target-accelerator`` into Mojo banner env vars."""
+    if not tgt:
+        return
+    if not env.get("METHYLGRAPHER_TARGET_ACCELERATOR", "").strip():
+        env["METHYLGRAPHER_TARGET_ACCELERATOR"] = tgt
+    dev = str(device).strip().lower()
+    if dev in {"amd", "hip", "rocm"} and not env.get(
+        "METHYLGRAPHER_AMDGPU_ARCH", ""
+    ).strip():
+        env["METHYLGRAPHER_AMDGPU_ARCH"] = tgt
+    if tgt.startswith("nvidia:") and not env.get("METHYLGRAPHER_NVIDIA_SM", "").strip():
+        sm = tgt.split(":", 1)[1]
+        if sm.startswith("sm_"):
+            env["METHYLGRAPHER_NVIDIA_SM"] = sm[3:]
+        elif sm.isdigit():
+            env["METHYLGRAPHER_NVIDIA_SM"] = sm
 
 
 def _resolve_linear_mapper_bin(
@@ -654,7 +867,9 @@ def _resolve_linear_mapper_bin(
             "-o", str(tmp_bin),
         ]
     )
-    res = subprocess.run(build_cmd, cwd=str(root), capture_output=True, text=True)
+    res = subprocess.run(
+        build_cmd, cwd=str(root), capture_output=True, **subprocess_run_text()
+    )
     if res.returncode == 0 and tmp_bin.is_file():
         os.replace(tmp_bin, bin_path)
         return bin_path
@@ -776,7 +991,7 @@ def run_mojo_linear_map(
         elif out_bam is not None:
             handle.write(f"STREAM_BAM: {out_bam} (no on-disk SAM)\n")
         handle.flush()
-        env = os.environ.copy()
+        env = apply_subprocess_env_utf8(os.environ)
         pixi_lib = root / ".pixi" / "envs" / "default" / "lib"
         if aot_bin is not None and pixi_lib.is_dir():
             prev_ld = env.get("LD_LIBRARY_PATH", "")
@@ -784,13 +999,8 @@ def run_mojo_linear_map(
             env.setdefault("PYTHONHOME", str(root / ".pixi" / "envs" / "default"))
         if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
             env["MODULAR_DEBUG"] = "device-sync-mode"
-        if (
-            str(device).strip().lower() in {"amd", "hip", "rocm"}
-            and not env.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
-            and len(accel_args) >= 2
-            and accel_args[0] == "--target-accelerator"
-        ):
-            env["METHYLGRAPHER_AMDGPU_ARCH"] = accel_args[1]
+        if len(accel_args) >= 2 and accel_args[0] == "--target-accelerator":
+            _apply_accel_target_env(env, accel_args[1].strip(), device)
         eng = resolve_linear_engine()
         if str(device).lower() in {"cpu", "host"} and eng == "fm":
             eng = "parity"
@@ -816,12 +1026,11 @@ def run_mojo_linear_map(
             arena = log.parent / "bam_arena"
             arena.mkdir(parents=True, exist_ok=True)
             env["METHYLGRAPHER_BAM_ARENA_DIR"] = str(arena)
-        proc = subprocess.Popen(
+        proc = popen_utf8(
             cmd,
             cwd=str(root),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
             env=env,
         )
         assert proc.stdout is not None
@@ -1128,11 +1337,17 @@ def run_mojo_fq2bam_meth(
         )
 
     fs = subprocess.run(
-        [samtools, "flagstat", str(out_bam)], capture_output=True, text=True, check=False
+        [samtools, "flagstat", str(out_bam)],
+        capture_output=True,
+        check=False,
+        **subprocess_run_text(),
     )
     flagstat = _parse_flagstat(fs.stdout or "")
     st = subprocess.run(
-        [samtools, "stats", str(out_bam)], capture_output=True, text=True, check=False
+        [samtools, "stats", str(out_bam)],
+        capture_output=True,
+        check=False,
+        **subprocess_run_text(),
     )
     stats = _parse_samtools_stats(st.stdout or "")
 

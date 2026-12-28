@@ -69,6 +69,16 @@ def kernel_target_label(
             if ":" in ov:
                 return ov
             return String("nvidia:" + ov)
+        var target_accel = getenv("METHYLGRAPHER_TARGET_ACCELERATOR", "")
+        if target_accel != "":
+            if ":" in target_accel:
+                return target_accel
+            return String("nvidia:" + target_accel)
+        var nv_sm = getenv("METHYLGRAPHER_NVIDIA_SM", "")
+        if nv_sm != "":
+            if nv_sm.startswith("sm_"):
+                return String("nvidia:" + nv_sm)
+            return String("nvidia:sm_" + nv_sm)
         return String(KERNEL_TARGET_NVIDIA_SM90)
     if d == "amd" or d == "hip" or d == "rocm":
         if ov != "":

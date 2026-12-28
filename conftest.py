@@ -18,3 +18,10 @@ for p in (
     s = str(p)
     if s not in sys.path:
         sys.path.insert(0, s)
+
+try:
+    from goliath_runtime import bootstrap_cli_runtime
+
+    bootstrap_cli_runtime()
+except ImportError:
+    pass

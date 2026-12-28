@@ -275,7 +275,16 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "gfx1150")
     assert _mojo_target_accelerator_args("amd") == ["--target-accelerator", "amdgpu:gfx1150"]
     assert _mojo_target_accelerator_args("cpu") == []
+    monkeypatch.setattr("engine.fq2bam_meth._detect_nvidia_compute_cap", lambda: "")
     assert _mojo_target_accelerator_args("nvidia") == []
+    monkeypatch.setattr("engine.fq2bam_meth._detect_nvidia_compute_cap", lambda: "80")
+    assert _mojo_target_accelerator_args("nvidia") == [
+        "--target-accelerator",
+        "nvidia:sm_80",
+    ]
+    # auto must not pin NVIDIA; Mojo select_device(auto) may open another backend.
+    assert _mojo_target_accelerator_args("auto") == []
+    assert _mojo_target_accelerator_args("") == []
 
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "amdgpu:gfx942")
     assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]
@@ -291,6 +300,52 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
         "--target-accelerator",
         "qualcomm:aic100",
     ]
+
+
+def test_detect_nvidia_compute_cap_respects_cuda_visible_devices(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from engine.fq2bam_meth import _detect_nvidia_compute_cap
+
+    rows = [
+        ("0", "GPU-aaa", "9.0"),
+        ("1", "GPU-bbb", "8.0"),
+        ("2", "GPU-ccc", "7.5"),
+    ]
+    monkeypatch.setattr("engine.fq2bam_meth._nvidia_smi_compute_cap_rows", lambda: rows)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert _detect_nvidia_compute_cap() == "90"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert _detect_nvidia_compute_cap() == "80"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    assert _detect_nvidia_compute_cap() == "75"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-bbb")
+    assert _detect_nvidia_compute_cap() == "80"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "9")
+    assert _detect_nvidia_compute_cap() == ""
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-GPU-abc/0/0")
+    monkeypatch.setattr(
+        "engine.fq2bam_meth._nvidia_smi_compute_cap_for_id", lambda _id: "80"
+    )
+    assert _detect_nvidia_compute_cap() == "80"
+
+    # When -i fails, match parent UUID embedded in legacy MIG-GPU-.../gi/ci.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-GPU-bbb/0/0")
+    monkeypatch.setattr(
+        "engine.fq2bam_meth._nvidia_smi_compute_cap_for_id", lambda _id: ""
+    )
+    assert _detect_nvidia_compute_cap() == "80"
+
+    # Modern MIG UUID with no embedded parent: fall back to first listed GPU.
+    monkeypatch.setenv(
+        "CUDA_VISIBLE_DEVICES", "MIG-c6d22c44-ee50-5f38-89f5-723ae6d75663"
+    )
+    assert _detect_nvidia_compute_cap() == "90"
 
 
 def test_should_use_wsl_rocm_sync(tmp_path: Path):
