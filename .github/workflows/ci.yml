@@ -50,6 +50,7 @@ jobs:
           pixi run mojo run -I fq2bam-meth/src fq2bam-meth/tests/test_linear_fastq.mojo
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_pe_pair.mojo
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src fq2bam-meth/tests/test_linear_emit_helpers.mojo
+          pixi run mojo run -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src fq2bam-meth/tests/test_linear_sw_and_topk.mojo
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_markdup_logic.mojo
           pixi run mojo run -I gpu-common/src -I fq2bam-meth/src fq2bam-meth/tests/test_linear_bgzf.mojo
           (cd methylgrapher && pixi run mojo run -I ../gpu-common/src -I ../fq2bam-meth/src -I ../giraffe/src -I src tests/test_mcall_core.mojo)
@@ -74,11 +75,11 @@ jobs:
             done
           done
 
-      - name: Mojo linear mapper compile (CPU, CUDA sm_80/sm_90, ROCm gfx942/gfx1150)
+      - name: Mojo linear mapper compile (CPU, CUDA sm_80/sm_89/sm_90, ROCm gfx942/gfx1150)
         run: |
           set -euo pipefail
           export PATH="$HOME/.pixi/bin:$PATH"
-          for tgt in "" "--target-accelerator sm_80" "--target-accelerator sm_90" "--target-accelerator amdgpu:gfx942" "--target-accelerator amdgpu:gfx1150"; do
+          for tgt in "" "--target-accelerator sm_80" "--target-accelerator sm_89" "--target-accelerator sm_90" "--target-accelerator amdgpu:gfx942" "--target-accelerator amdgpu:gfx1150"; do
             pixi run mojo build $tgt -I gpu-common/src -I fq2bam-meth/src -I giraffe/src -I methylgrapher/src \
               fq2bam-meth/src/linear_mapper.mojo -o /tmp/linear_mapper
           done

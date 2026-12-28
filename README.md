@@ -16,7 +16,7 @@ The Mojo bioinformatics ecosystem includes strong low-level kernels and building
 
 - Reference-scale FM-index directional bisulfite alignment (`C→T` / `G→A`) in `MojoFq2bamMeth`
 - Paired-end mate rescue, calibrated `MAPQ`, true `I`/`D` CIGAR operations, and unconverted `NM` tags
-- GPU coordinate sorting, mate-consistent duplicate marking, and pure-Mojo parallel BGZF BAM emission (`0` errors under `GATK 4.6.1.0 ValidateSamFile STRICT` across all 3 A100 benchmarks on `f9c7c46`)
+- GPU coordinate sorting, mate-consistent duplicate marking, and pure-Mojo parallel BGZF BAM emission (`0` errors under `GATK 4.6.1.0 ValidateSamFile STRICT` across all 3 A100 benchmarks on `f9c7c46`; `249c2ff` prebuilt AOT `x86-64-v3` container ran with zero host compile on non-AVX-512 EPYC 7763 in `94.0 s` vs. Clara `158.8 s` on simulated GRCh38 WGBS)
 - Pangenome graph mapping and methylation calling (`MojoGiraffe` / `Align` / `MethylCall`)
 - Nanopore long-read alignment and bacterial RM-motif profiling (`MojoLongReadAlign` / `MojoMotifProfile`)
 - Cross-vendor validation across CPU, NVIDIA CUDA (`sm_80`), and AMD ROCm/HIP (`gfx1150`) under MIT licensing

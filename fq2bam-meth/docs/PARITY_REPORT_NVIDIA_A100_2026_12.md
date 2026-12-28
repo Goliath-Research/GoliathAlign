@@ -1,10 +1,10 @@
 # GoliathAlign Linear Parity Report (NVIDIA A100 80 GB, December 2026)
 
-**Status: GATK STRICT 0-error validation achieved across all 3 benchmarks (`f34e947` and `f9c7c46`); `f9c7c46` leads Clara `4.7.0-1` on simulated GRCh38 WGBS recall, precision, clipping, short-fragment, and MAPQ 60 calibration metrics. Cross-chromosome mate count, `chr13` CpG β RMSE, and single-threaded BAM emit remain in active iteration.** Measured numbers only — no overall superiority or end-to-end speedup claim.
+**Status: Prebuilt AOT `249c2ff` validated cleanly on NVIDIA A100 with zero host compilation (`x86-64-v3`, `nvidia-sm_80` on non-AVX-512 AMD EPYC 7763) — `94.0 s` vs. Clara `158.8 s` on simulated GRCh38 WGBS, `516.5 s` full `parabricks_sample` (down from `649.4 s`), and `-24.3%` / `-15.1%` / `-32.4%` cross-chromosome mates across the three benchmarks. `f9c7c46` / `249c2ff` lead Clara `4.7.0-1` on simulated WGBS recall, precision, clipping, `MAPQ 60` error rate, and exact `NM`. Top-K (`K=8`) joint PE pairing and GPU banded Gotoh affine-gap SW are newly landed on `main` and awaiting their own A100 run.** Measured numbers only — no overall superiority or full-sample end-to-end speedup claim.
 
-**Dates:** 2026-12-26 to 2026-12-27 (UTC)  
-**Hardware:** RunPod Secure Cloud, NVIDIA A100-SXM4-80GB (`bizqpnkm72nv99` / `goliath-adbaa3b-a100`)  
-**Image:** `nvcr.io/nvidia/clara/clara-parabricks:4.7.0-1`  
+**Dates:** 2026-12-26 to 2026-12-28 (UTC)  
+**Hardware:** RunPod Secure Cloud, NVIDIA A100-SXM4-80GB (`bizqpnkm72nv99`, `goliath-adbaa3b-a100`, `goliath-fecf854-a100` / `21ad40dr518akr` AMD EPYC 7763 with zero AVX-512 flags)  
+**Images:** `nvcr.io/nvidia/clara/clara-parabricks:4.7.0-1` (baseline); public `ghcr.io/goliath-research/goliath-worker:latest` (`sha256:90d97717…`, `GoliathAlign` `249c2ff`, `x86-64-v3`, `nvidia-sm_80` selected, `nvidia-sm_89` present)  
 **Toolchain:** Mojo `1.4.0.dev2026122109`, GATK `4.6.1.0`  
 **Reference:** GRCh38 `ensembl-116` primary assembly, bwa-meth dual-strand C→T index  
 **Benchmarks:**
@@ -110,8 +110,50 @@ Concordance at `min_cov=10` (not methylation truth): `6` shared CpGs, `RMSE=0.12
 
 ---
 
-## Next Engineering Targets (in progress)
+## `249c2ff` Prebuilt AOT Container Results (2026-12-28)
 
-1. **Fast `.amb` pre-check + parallel `_emit_bam_from_batch`:** cut `emit_s` (`133.217 s` / 74% of `map_wall_s` on `f9c7c46`) by eliminating per-base `.amb` binary searches on non-overlapping reads and parallelizing batch prep + BAM packing across 8 worker threads.
-2. **Repeat/clipped `MAPQ` calibration + stronger discordant rescue:** keep `multi_cap >= 8`, avoid early `qlen//3` jump before `second_score` is set, probe long repeats (`>= 60 bp`), tighten short single-end `MAPQ`, and raise cross-chr `pair_bonus` + reverse-direction rescue to reduce cross-chr mates (`130,410` → nearer Clara `27,338`) and the `chr13` CpG RMSE gap.
-3. **Wider indel search window:** raise `_fm_eval_indels` `max_d` from `8` to `12` bp to narrow the indel CIGAR recovery gap (`89.03%` vs `93.47%`).
+Ran on `goliath-fecf854-a100` (`21ad40dr518akr`, `US-WA-1`, A100-SXM4-80GB, AMD EPYC 7763 with zero AVX-512 flags) using public `goliath-worker:latest` (`sha256:90d97717…`, `GoliathAlign` `249c2ff`, `Mojo 1.4.0.dev2026122109`, host target `x86-64-v3`). Zero host compilation occurred, `nvidia-sm_80` was selected (`nvidia-sm_89` is present), and every binary ran cleanly with no `Illegal instruction`. Saved pod summary: `/workspace/parity-results/a100-249c2ff-container-2026-12-28-v2/SUMMARY.md` (pod duration `28m 48s`, `~$1.05`; no BAM/BAI/SAM/FASTQ left the pod).
+
+### 1. Full `parabricks_sample` (`53,317,838` reads / `26,658,919` pairs, stride 8)
+
+| Metric | `f9c7c46` Mojo | `249c2ff` Mojo AOT | Clara A100 baseline |
+| --- | ---: | ---: | ---: |
+| Wall time (s) | `649.4` | **`516.5`** | `152.2 / 153.5` (rerun `255.1`) |
+| Mapped | `53,066,641` (`99.53%`) | `53,052,409` (`99.50%`) | `53,058,604` QC-pass (`99.68%`) |
+| Properly paired | `52,674,934` (`98.79%`) | **`52,684,094` (`98.81%`)** | `52,878,216` (`99.36%`) |
+| Duplicates (`-f 1024`) | `11,311,823` (`21.22%`) | `11,317,743` (`21.23%`) | `11,260,291` (`11,250,496` QC-pass) |
+| `mates_flagged_1` | `162,847` | `169,281` | `113,451` |
+| Cross-chr mates (all / `MAPQ>=5`) | `130,410 / 98,906` | **`98,736 / 69,239`** (`-24.3% / -30.0%`) | `27,338 / 19,404` |
+| `MAPQ 60` (primary) | `49,725,084` | `49,531,982` | `49,602,159` |
+
+### 2. Canary Real WGBS (`canary-SRR28293403-linear-subset`, `4M` reads, stride 8)
+
+| Metric | `f9c7c46` Mojo | `249c2ff` Mojo AOT | Clara (existing BAM) |
+| --- | ---: | ---: | ---: |
+| Wall time (s) | `156.0` | **`150.7`** | — |
+| Mapped | `3,936,759` (`98.42%`) | `3,927,547` (`98.19%`) | `3,776,608` QC-pass (`99.96%`) |
+| Properly paired | `3,784,962` (`94.62%`) | **`3,791,772` (`94.79%`)** | `3,750,528` (`99.34%`) |
+| Duplicates (`-f 1024`) | `301,503` (`7.54%`) | `302,999` (`7.57%`) | `288,707` (`248,779` QC-pass) |
+| Cross-chr mates (all / `MAPQ>=5`) | `121,952 / 66,580` | **`103,598 / 48,454`** (`-15.1% / -27.2%`) | `21,388 / 5,114` |
+| `goliath-extractor` CpGs (`chr1`+`chr21`) | `2,346` merged (`8.7 s`) | `2,274` merged (`10.9 s`) | `105` merged (`8.6 s`) |
+| `real-wgbs` concordance (`>=10x`) | `6` shared, `RMSE 0.1221`, `r 0.9415` | `6` shared, `RMSE 0.1235`, `r 0.9398` | — |
+
+### 3. Simulated Ground-Truth WGBS (`100k` pairs, `150 bp`, `seed 42`, `cpg_truth.tsv` md5 verified)
+
+| Metric | `f9c7c46` Mojo | `249c2ff` Mojo AOT | `f9c7c46` Clara |
+| --- | ---: | ---: | ---: |
+| Wall time (s) | `201.8` | **`94.0`** | `158.8` |
+| Mapped | `95.05%` | `95.05%` | `95.05%` |
+| Exact / `<=5 bp` recall / `<=5 bp` prec | `0.8964 / 0.9312 / 0.9797` | `0.8963 / 0.9311 / 0.9796` | `0.8915 / 0.9200 / 0.9680` |
+| Wrong chr / wrong strand | `0.0047 / 0.00016` | `0.0048 / 0.00015` | `0.0023 / 0.00018` |
+| Cross-chr mates (all / `MAPQ>=5`) | `74 / 49` | **`50 / 34`** (`-32.4%`) | `0 / 0` |
+| Indel op / adapter softclip / dup F1 | `0.8903 / 0.9116 / 0.7016` | `0.8898 / 0.9115 / 0.7016` | `0.9347 / 0.7539 / 0.6967` |
+| `MAPQ 60` error rate / `NM` exact | `0.00941 / 1.0000` | **`0.00935`** / `1.0000` | `0.01629 / 0.00004` |
+| `goliath-extractor` CpG β RMSE | `0.0871` (`r 0.9703`, `n=9,251`) | **`0.0872`** (`r 0.9702`, bias `+0.0003`, `n=9,250`) | `0.0773` (`r 0.9768`, `n=9,070`) |
+
+---
+
+## Next Engineering Targets (implemented on `main`, awaiting A100 run)
+
+1. **Top-K (`K=8`) joint paired-end pairing (`fm_pe_pair_kernel`):** retain up to 8 candidate loci per mate inside `fm_seed_extend_kernel` and select the best proper-FR pair jointly before mate rescue — targeting remaining cross-chromosome mates (`98,736` full / `103,598` real / `50` sim), wrong-chromosome rate (`0.48%` vs. `0.23%`), and `chr13` CpG β RMSE (`0.0872` vs. `0.0773`).
+2. **GPU banded Gotoh affine-gap SW with traceback (`fm_banded_sw_kernel`):** replace the unclipped single-split indel heuristic on reads with mismatches/clips/indels (`nm >= 2`, `sl + sr >= 6`, or `indel != 0`) and in mate rescue using exact BWA-MEM `+1 / -4 / -6 / -1 / clip -5` scoring — targeting `indel + adapter`, `clip + indel`, end-proximal indels, and closing/beating Clara's `93.47%` indel op recovery (while rejecting `n_indels > 1` for single-indel BAM safety).

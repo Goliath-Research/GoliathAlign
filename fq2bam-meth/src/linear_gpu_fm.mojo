@@ -686,6 +686,526 @@ def _fm_head_tail_indel_trigger(
     return nm_all >= 3 and (head_mm <= 4 or tail_mm <= 4)
 
 
+def _fm_pack_cand_meta(
+    is_rev: Int,
+    sl: Int,
+    sr: Int,
+    nm: Int,
+    unique: Bool,
+    truncated: Bool,
+) -> UInt32:
+    var slc = sl
+    if slc < 0:
+        slc = 0
+    elif slc > 1023:
+        slc = 1023
+    var src = sr
+    if src < 0:
+        src = 0
+    elif src > 1023:
+        src = 1023
+    var nmc = nm
+    if nmc < 0:
+        nmc = 0
+    elif nmc > 255:
+        nmc = 255
+    var u = UInt32(1) if is_rev != 0 else UInt32(0)
+    u |= UInt32(slc) << 1
+    u |= UInt32(src) << 11
+    u |= UInt32(nmc) << 21
+    if unique:
+        u |= UInt32(1) << 29
+    if truncated:
+        u |= UInt32(1) << 30
+    return u
+
+
+def _fm_cand_rev(meta: UInt32) -> Int:
+    return Int(meta & 1)
+
+
+def _fm_cand_sl(meta: UInt32) -> Int:
+    return Int((meta >> 1) & 1023)
+
+
+def _fm_cand_sr(meta: UInt32) -> Int:
+    return Int((meta >> 11) & 1023)
+
+
+def _fm_cand_nm(meta: UInt32) -> Int:
+    return Int((meta >> 21) & 255)
+
+
+def _fm_cand_unique(meta: UInt32) -> Bool:
+    return ((meta >> 29) & 1) != 0
+
+
+def _fm_cand_truncated(meta: UInt32) -> Bool:
+    return ((meta >> 30) & 1) != 0
+
+
+def _fm_pe_proper_fr_host(
+    rid1: Int,
+    pos1: Int,
+    rev1: Bool,
+    sl1: Int,
+    sr1: Int,
+    ind1: UInt32,
+    qlen1: Int,
+    rid2: Int,
+    pos2: Int,
+    rev2: Bool,
+    sl2: Int,
+    sr2: Int,
+    ind2: UInt32,
+    qlen2: Int,
+    max_insert: Int,
+    mut out_isz: Int,
+) -> Bool:
+    out_isz = 0
+    if rid1 < 0 or rid2 < 0 or rid1 != rid2 or rev1 == rev2:
+        return False
+    var pf: Int
+    var slf: Int
+    var spanf: Int
+    var pr: Int
+    var srr: Int
+    var spanr: Int
+    if not rev1:
+        pf = pos1
+        slf = sl1 if sl1 > 0 else 0
+        spanf = _indel_ref_span(qlen1, sl1, sr1, ind1)
+        pr = pos2
+        srr = sr2 if sr2 > 0 else 0
+        spanr = _indel_ref_span(qlen2, sl2, sr2, ind2)
+    else:
+        pf = pos2
+        slf = sl2 if sl2 > 0 else 0
+        spanf = _indel_ref_span(qlen2, sl2, sr2, ind2)
+        pr = pos1
+        srr = sr1 if sr1 > 0 else 0
+        spanr = _indel_ref_span(qlen1, sl1, sr1, ind1)
+    var endf = pf + spanf
+    var endr = pr + spanr
+    var orient_ok = False
+    if pf <= pr:
+        orient_ok = True
+    elif (
+        pf > pr
+        and pf < endr
+        and pf - slf <= pr + 10
+        and endf <= endr + srr + 10
+    ):
+        orient_ok = True
+    if not orient_ok:
+        return False
+    var left = pf if pf <= pr else pr
+    var right = endf if endf >= endr else endr
+    var isz = right - left
+    out_isz = isz
+    return isz >= 0 and isz <= max_insert
+
+
+def _fm_pe_pair_select_host(
+    rid1: List[Int],
+    pos1: List[Int],
+    sc1: List[Int],
+    meta1: List[UInt32],
+    ind1: List[UInt32],
+    qlen1: Int,
+    rid2: List[Int],
+    pos2: List[Int],
+    sc2: List[Int],
+    meta2: List[UInt32],
+    ind2: List[UInt32],
+    qlen2: Int,
+    cur_rid1: Int,
+    cur_pos1: Int,
+    cur_rev1: Bool,
+    cur_sl1: Int,
+    cur_sr1: Int,
+    cur_ind1: UInt32,
+    cur_sc1: Int,
+    cur_mq1: Int,
+    cur_rid2: Int,
+    cur_pos2: Int,
+    cur_rev2: Bool,
+    cur_sl2: Int,
+    cur_sr2: Int,
+    cur_ind2: UInt32,
+    cur_sc2: Int,
+    cur_mq2: Int,
+    max_insert: Int,
+    mut out_k1: Int,
+    mut out_k2: Int,
+    mut out_mq1: Int,
+    mut out_mq2: Int,
+) -> Bool:
+    """Host-testable mirror of GPU ``fm_pe_pair_kernel`` Top-K joint selection."""
+    out_k1 = -1
+    out_k2 = -1
+    out_mq1 = cur_mq1
+    out_mq2 = cur_mq2
+    var n1 = len(rid1)
+    var n2 = len(rid2)
+    if n1 <= 0 or n2 <= 0:
+        return False
+    var cur_isz = 0
+    var cur_proper = _fm_pe_proper_fr_host(
+        cur_rid1, cur_pos1, cur_rev1, cur_sl1, cur_sr1, cur_ind1, qlen1,
+        cur_rid2, cur_pos2, cur_rev2, cur_sl2, cur_sr2, cur_ind2, qlen2,
+        max_insert, cur_isz,
+    )
+    var cur_pair_jsc = -999999
+    if cur_proper:
+        var cur_pen = 0 if cur_isz <= 600 else (cur_isz - 600) // 150
+        if cur_pen > 4:
+            cur_pen = 4
+        cur_pair_jsc = cur_sc1 + cur_sc2 - cur_pen
+    var best_k1 = -1
+    var best_k2 = -1
+    var best_jsc = -999999
+    var second_jsc = -999999
+    var n_best = 0
+    var i = 0
+    while i < n1:
+        var r1 = rid1[i]
+        var p1 = pos1[i]
+        var m1 = meta1[i]
+        var j = 0
+        while j < n2:
+            var isz = 0
+            if _fm_pe_proper_fr_host(
+                r1, p1, _fm_cand_rev(m1) != 0, _fm_cand_sl(m1), _fm_cand_sr(m1), ind1[i], qlen1,
+                rid2[j], pos2[j], _fm_cand_rev(meta2[j]) != 0, _fm_cand_sl(meta2[j]), _fm_cand_sr(meta2[j]), ind2[j], qlen2,
+                max_insert, isz,
+            ):
+                var ipen = 0 if isz <= 600 else (isz - 600) // 150
+                if ipen > 4:
+                    ipen = 4
+                var jsc = sc1[i] + sc2[j] - ipen
+                var same_best = False
+                if best_k1 >= 0:
+                    var d1 = p1 - pos1[best_k1]
+                    if d1 < 0:
+                        d1 = -d1
+                    var d2 = pos2[j] - pos2[best_k2]
+                    if d2 < 0:
+                        d2 = -d2
+                    if r1 == rid1[best_k1] and d1 <= 16 and d2 <= 16:
+                        same_best = True
+                if jsc > best_jsc:
+                    if best_k1 >= 0 and (not same_best):
+                        second_jsc = best_jsc
+                    best_jsc = jsc
+                    best_k1 = i
+                    best_k2 = j
+                    n_best = 1
+                elif jsc == best_jsc:
+                    if not same_best:
+                        n_best += 1
+                elif jsc > second_jsc and (not same_best):
+                    second_jsc = jsc
+            j += 1
+        i += 1
+    if best_k1 < 0:
+        return False
+    if cur_proper:
+        if best_jsc <= cur_pair_jsc:
+            return False
+    else:
+        var best_se1 = cur_sc1
+        var k = 0
+        while k < n1:
+            if sc1[k] > best_se1:
+                best_se1 = sc1[k]
+            k += 1
+        var best_se2 = cur_sc2
+        k = 0
+        while k < n2:
+            if sc2[k] > best_se2:
+                best_se2 = sc2[k]
+            k += 1
+        var unpaired_pen = 35 if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else 25
+        if best_jsc < best_se1 + best_se2 - unpaired_pen:
+            return False
+    var trunc1 = _fm_cand_truncated(meta1[best_k1])
+    var trunc2 = _fm_cand_truncated(meta2[best_k2])
+    var mq_p: Int
+    if n_best > 1 or (second_jsc >= best_jsc and second_jsc > -999999):
+        mq_p = 0
+    elif second_jsc > -999999:
+        mq_p = (best_jsc - second_jsc) * 3
+        if mq_p > 60:
+            mq_p = 60
+    else:
+        mq_p = cur_mq1 if cur_mq1 >= cur_mq2 else cur_mq2
+        if mq_p < 40:
+            mq_p = 40
+    if trunc1 and trunc2 and mq_p > 15:
+        mq_p = 15
+    var alen1 = qlen1 - _fm_cand_sl(meta1[best_k1]) - _fm_cand_sr(meta1[best_k1])
+    var alen2 = qlen2 - _fm_cand_sl(meta2[best_k2]) - _fm_cand_sr(meta2[best_k2])
+    var mq1_out = mq_p
+    var mq2_out = mq_p
+    if (alen1 < 80 or sc1[best_k1] < alen1 - 25) and mq1_out > 45:
+        mq1_out = 45
+    if (alen2 < 80 or sc2[best_k2] < alen2 - 25) and mq2_out > 45:
+        mq2_out = 45
+    if (not trunc1) and cur_mq1 > mq1_out and n_best == 1 and second_jsc < best_jsc:
+        mq1_out = cur_mq1
+    if (not trunc2) and cur_mq2 > mq2_out and n_best == 1 and second_jsc < best_jsc:
+        mq2_out = cur_mq2
+    out_k1 = best_k1
+    out_k2 = best_k2
+    out_mq1 = mq1_out
+    out_mq2 = mq2_out
+    return True
+
+
+comptime FM_SW_W = 12
+comptime FM_SW_BW = 25
+
+
+def _fm_banded_sw_host(
+    ref_bases: List[UInt8],
+    query_bases: List[UInt8],
+    base_local: Int,
+    budget: Int,
+    cur_score: Int,
+    mut out_pos: Int,
+    mut out_sl: Int,
+    mut out_sr: Int,
+    mut out_nm: Int,
+    mut out_indel: UInt32,
+) -> Bool:
+    """Host-testable mirror of GPU banded Gotoh affine-gap local SW with traceback.
+
+    Exact BWA-MEM scoring: match=+1, mismatch=-4, gap_open=6, gap_ext=1, clip_pen=5.
+    Rejects multi-indel alignments (``n_indels > 1``) so output stays compatible with
+    the single-indel ``UInt32`` BAM representation.
+    """
+    var qlen = len(query_bases)
+    var clen = len(ref_bases)
+    if qlen <= 0 or qlen > 256 or clen <= 0:
+        return False
+    comptime NEG_INF = -1000000
+    var h_prev = Array[Int, FM_SW_BW](fill=0)
+    var e_prev = Array[Int, FM_SW_BW](fill=NEG_INF)
+    var h_cur = Array[Int, FM_SW_BW](fill=0)
+    var e_cur = Array[Int, FM_SW_BW](fill=NEG_INF)
+    var f_cur = Array[Int, FM_SW_BW](fill=NEG_INF)
+    var tb_m = Array[UInt64, 256](fill=UInt64(0))
+    var tb_e = Array[UInt32, 256](fill=UInt32(0))
+    var tb_f = Array[UInt32, 256](fill=UInt32(0))
+
+    var best_tot = NEG_INF
+    var best_i = -1
+    var best_col = -1
+
+    var i = 0
+    while i < qlen:
+        var qc = Int(query_bases[i])
+        var m_row = UInt64(0)
+        var e_row = UInt32(0)
+        var f_row = UInt32(0)
+        var end_bonus = 5 if i == qlen - 1 else 0
+        var start_bonus = 5 if i == 0 else 0
+        var col = 0
+        while col < FM_SW_BW:
+            var d = col - FM_SW_W
+            var j = base_local + i + d
+            if j < 0 or j >= clen:
+                h_cur[col] = 0
+                e_cur[col] = NEG_INF
+                f_cur[col] = NEG_INF
+                col += 1
+                continue
+            var rb = Int(ref_bases[j])
+            var sub = 1 if (rb <= 3 and qc <= 3 and rb == qc) else -4
+            # Vertical E (insertion in query: consumes q[i], not ref j)
+            var e_val = NEG_INF
+            if i > 0 and col + 1 < FM_SW_BW:
+                var e_open = h_prev[col + 1] - 7
+                var e_ext = e_prev[col + 1] - 1
+                if e_ext > e_open:
+                    e_val = e_ext
+                    e_row |= UInt32(1) << UInt32(col)
+                else:
+                    e_val = e_open
+            e_cur[col] = e_val
+            # Horizontal F (deletion from ref: consumes ref j, not q[i])
+            var f_val = NEG_INF
+            if col > 0 and j > 0:
+                var f_open = h_cur[col - 1] - 7
+                var f_ext = f_cur[col - 1] - 1
+                if f_ext > f_open:
+                    f_val = f_ext
+                    f_row |= UInt32(1) << UInt32(col)
+                else:
+                    f_val = f_open
+            f_cur[col] = f_val
+            # Match/mismatch / start fresh
+            var h_best = 0
+            var src = 0
+            var h_start = start_bonus + sub
+            if h_start > 0:
+                h_best = h_start
+                src = 0
+            if i > 0 and j > 0:
+                var h_diag = h_prev[col] + sub
+                if h_diag > h_best:
+                    h_best = h_diag
+                    src = 1
+            if e_val > h_best:
+                h_best = e_val
+                src = 2
+            if f_val > h_best:
+                h_best = f_val
+                src = 3
+            h_cur[col] = h_best
+            m_row |= UInt64(src) << UInt64(col * 2)
+            if h_best > 0:
+                var tot = h_best + end_bonus
+                if tot > best_tot:
+                    best_tot = tot
+                    best_i = i
+                    best_col = col
+            col += 1
+        tb_m[i] = m_row
+        tb_e[i] = e_row
+        tb_f[i] = f_row
+        var c2 = 0
+        while c2 < FM_SW_BW:
+            h_prev[c2] = h_cur[c2]
+            e_prev[c2] = e_cur[c2]
+            c2 += 1
+        i += 1
+
+    if best_i < 0 or (best_tot - 10) <= cur_score or (best_tot - 10) < 30:
+        return False
+
+    # Traceback
+    var ti = best_i
+    var tcol = best_col
+    var state = 0  # 0=H, 1=E(I), 2=F(D)
+    var cur_op = 0  # 0=none/M, 1=I, 2=D
+    var cur_len = 0
+    var n_indels = 0
+    var ind_kind = 0
+    var ind_len = 0
+    var ind_q_start = 0
+    var subst_nm = 0
+    var start_i = best_i
+    var start_j = base_local + best_i + (best_col - FM_SW_W)
+    var steps = 0
+    var max_steps = qlen + FM_SW_BW + 4
+    var ok_tb = False
+    while steps < max_steps:
+        steps += 1
+        if ti < 0 or tcol < 0 or tcol >= FM_SW_BW:
+            break
+        var tj = base_local + ti + (tcol - FM_SW_W)
+        if state == 0:
+            var code = Int((tb_m[ti] >> UInt64(tcol * 2)) & 3)
+            if code == 0 or code == 1:
+                if cur_op == 1 or cur_op == 2:
+                    n_indels += 1
+                    ind_kind = cur_op
+                    ind_len = cur_len
+                    ind_q_start = ti + 1
+                    cur_op = 0
+                    cur_len = 0
+                if tj < 0 or tj >= clen:
+                    break
+                var rb_t = Int(ref_bases[tj])
+                var qc_t = Int(query_bases[ti])
+                if rb_t > 3 or qc_t > 3 or rb_t != qc_t:
+                    subst_nm += 1
+                start_i = ti
+                start_j = tj
+                if code == 0 or ti == 0 or tj == 0:
+                    ok_tb = True
+                    break
+                ti -= 1
+            elif code == 2:
+                state = 1
+            else:
+                state = 2
+        elif state == 1:
+            # Insertion in query: consumes q[ti], keeps ref tj constant -> (ti-1, tcol+1)
+            if cur_op == 1:
+                cur_len += 1
+            else:
+                if cur_op == 2:
+                    n_indels += 1
+                    ind_kind = cur_op
+                    ind_len = cur_len
+                    ind_q_start = ti + 1
+                cur_op = 1
+                cur_len = 1
+            var ext_e = (tb_e[ti] >> UInt32(tcol)) & 1
+            ti -= 1
+            tcol += 1
+            if ext_e == 0:
+                state = 0
+        else:
+            # Deletion from ref: consumes ref tj, keeps q[ti] constant -> (ti, tcol-1)
+            if cur_op == 2:
+                cur_len += 1
+            else:
+                if cur_op == 1:
+                    n_indels += 1
+                    ind_kind = cur_op
+                    ind_len = cur_len
+                    ind_q_start = ti + 1
+                cur_op = 2
+                cur_len = 1
+            var ext_f = (tb_f[ti] >> UInt32(tcol)) & 1
+            tcol -= 1
+            if ext_f == 0:
+                state = 0
+
+    if not ok_tb:
+        return False
+    if cur_op == 1 or cur_op == 2:
+        n_indels += 1
+        ind_kind = cur_op
+        ind_len = cur_len
+        ind_q_start = start_i
+    if n_indels > 1 or start_j < 0 or subst_nm > budget:
+        return False
+    var new_sl = start_i
+    var new_sr = qlen - 1 - best_i
+    if new_sl < 0 or new_sr < 0 or new_sl + new_sr >= qlen:
+        return False
+    var new_alen = qlen - new_sl - new_sr
+    if new_alen < 30:
+        return False
+    var new_indel = UInt32(0)
+    if n_indels == 1:
+        var split = ind_q_start - new_sl
+        if ind_len < 1 or ind_len > 12 or split < 1:
+            return False
+        if ind_kind == 1 and split + ind_len >= new_alen:
+            return False
+        if ind_kind == 2 and split >= new_alen:
+            return False
+        new_indel = _indel_pack(ind_kind, ind_len, split)
+    var rspan = _indel_ref_span(qlen, new_sl, new_sr, new_indel)
+    if start_j + rspan > clen:
+        return False
+    var exact_sc = _fm_align_score(new_alen, subst_nm, new_sl, new_sr, new_indel)
+    if exact_sc < 30 or exact_sc <= cur_score:
+        return False
+    out_pos = start_j
+    out_sl = new_sl
+    out_sr = new_sr
+    out_nm = subst_nm
+    out_indel = new_indel
+    return True
+
+
 def _fm_align_score(
     alen: Int,
     nm: Int,
@@ -2954,6 +3474,341 @@ def map_fastq_fm_gpu(
                 d += 1
             return improved
 
+        @inline(.always)
+        def _fm_pack_cand_meta_gpu(
+            is_rev: Int64,
+            sl: Int64,
+            sr: Int64,
+            nm: Int64,
+            unique: Bool,
+            truncated: Bool,
+        ) -> UInt32:
+            var slc = sl
+            if slc < 0:
+                slc = 0
+            elif slc > 1023:
+                slc = 1023
+            var src = sr
+            if src < 0:
+                src = 0
+            elif src > 1023:
+                src = 1023
+            var nmc = nm
+            if nmc < 0:
+                nmc = 0
+            elif nmc > 255:
+                nmc = 255
+            var u = UInt32(1) if is_rev != 0 else UInt32(0)
+            u |= UInt32(slc) << 1
+            u |= UInt32(src) << 11
+            u |= UInt32(nmc) << 21
+            if unique:
+                u |= UInt32(1) << 29
+            if truncated:
+                u |= UInt32(1) << 30
+            return u
+
+        @inline(.always)
+        def _fm_record_cand_gpu(
+            mut c_rid: Array[Int32, 8],
+            mut c_pos: Array[UInt32, 8],
+            mut c_sc: Array[Int16, 8],
+            mut c_meta: Array[UInt32, 8],
+            mut c_ind: Array[UInt32, 8],
+            mut c_n: Int64,
+            rid_v: Int64,
+            pos_v: Int64,
+            sc_v: Int64,
+            meta_v: UInt32,
+            ind_v: UInt32,
+        ):
+            if sc_v < 30 or rid_v < 0 or pos_v < 0:
+                return
+            var sc_clamped = sc_v
+            if sc_clamped > 32767:
+                sc_clamped = 32767
+            elif sc_clamped < -32768:
+                sc_clamped = -32768
+            var sc16 = Int16(sc_clamped)
+            var k = Int64(0)
+            while k < c_n:
+                if Int64(c_rid[k]) == rid_v:
+                    var dp = pos_v - Int64(c_pos[k])
+                    if dp < 0:
+                        dp = -dp
+                    if dp <= 32:
+                        if sc16 > c_sc[k]:
+                            c_pos[k] = UInt32(pos_v)
+                            c_sc[k] = sc16
+                            c_meta[k] = meta_v
+                            c_ind[k] = ind_v
+                        return
+                k += 1
+            if c_n < 8:
+                c_rid[c_n] = Int32(rid_v)
+                c_pos[c_n] = UInt32(pos_v)
+                c_sc[c_n] = sc16
+                c_meta[c_n] = meta_v
+                c_ind[c_n] = ind_v
+                c_n += 1
+                return
+            var min_k = Int64(0)
+            var min_sc = c_sc[0]
+            k = 1
+            while k < 8:
+                if c_sc[k] < min_sc:
+                    min_sc = c_sc[k]
+                    min_k = k
+                k += 1
+            if sc16 > min_sc:
+                c_rid[min_k] = Int32(rid_v)
+                c_pos[min_k] = UInt32(pos_v)
+                c_sc[min_k] = sc16
+                c_meta[min_k] = meta_v
+                c_ind[min_k] = ind_v
+
+        @inline(.always)
+        def _fm_banded_sw_gpu(
+            pac: Pointer[UInt8, MutAnyOrigin],
+            codes: Pointer[UInt8, MutAnyOrigin],
+            q_base: Int64,
+            qlen: Int64,
+            is_rev: Int64,
+            coff: Int64,
+            clen: Int64,
+            base_local: Int64,
+            budget: Int64,
+            cur_score: Int64,
+            mut out_pos: Int64,
+            mut out_sl: Int64,
+            mut out_sr: Int64,
+            mut out_nm: Int64,
+            mut out_indel: UInt32,
+        ) -> Bool:
+            if qlen <= 0 or qlen > 256 or clen <= 0:
+                return False
+            comptime SW_W = Int64(12)
+            comptime SW_BW = 25
+            comptime NEG_INF = Int64(-1000000)
+            var q_arr = Array[UInt8, 256](fill=UInt8(4))
+            var qi = Int64(0)
+            while qi < qlen:
+                q_arr[qi] = UInt8(_fm_q_code(codes, q_base, qlen, is_rev, qi))
+                qi += 1
+            var h_prev = Array[Int32, SW_BW](fill=Int32(0))
+            var e_prev = Array[Int32, SW_BW](fill=Int32(-1000000))
+            var h_cur = Array[Int32, SW_BW](fill=Int32(0))
+            var e_cur = Array[Int32, SW_BW](fill=Int32(-1000000))
+            var f_cur = Array[Int32, SW_BW](fill=Int32(-1000000))
+            var tb_m = Array[UInt64, 256](fill=UInt64(0))
+            var tb_e = Array[UInt32, 256](fill=UInt32(0))
+            var tb_f = Array[UInt32, 256](fill=UInt32(0))
+
+            var best_tot = NEG_INF
+            var best_i = Int64(-1)
+            var best_col = Int64(-1)
+
+            var i = Int64(0)
+            while i < qlen:
+                var qc = Int64(q_arr[i])
+                var m_row = UInt64(0)
+                var e_row = UInt32(0)
+                var f_row = UInt32(0)
+                var end_bonus = Int64(5) if i == qlen - 1 else Int64(0)
+                var start_bonus = Int64(5) if i == 0 else Int64(0)
+                var col = Int64(0)
+                while col < SW_BW:
+                    var d = col - SW_W
+                    var j = base_local + i + d
+                    if j < 0 or j >= clen:
+                        h_cur[col] = Int32(0)
+                        e_cur[col] = Int32(-1000000)
+                        f_cur[col] = Int32(-1000000)
+                        col += 1
+                        continue
+                    var rb = _fm_pac_base(pac, coff + j)
+                    var sub = Int64(1) if (rb <= 3 and qc <= 3 and rb == qc) else Int64(-4)
+                    var e_val = NEG_INF
+                    if i > 0 and col + 1 < SW_BW:
+                        var e_open = Int64(h_prev[col + 1]) - 7
+                        var e_ext = Int64(e_prev[col + 1]) - 1
+                        if e_ext > e_open:
+                            e_val = e_ext
+                            e_row |= UInt32(1) << UInt32(col)
+                        else:
+                            e_val = e_open
+                    e_cur[col] = Int32(e_val)
+                    var f_val = NEG_INF
+                    if col > 0 and j > 0:
+                        var f_open = Int64(h_cur[col - 1]) - 7
+                        var f_ext = Int64(f_cur[col - 1]) - 1
+                        if f_ext > f_open:
+                            f_val = f_ext
+                            f_row |= UInt32(1) << UInt32(col)
+                        else:
+                            f_val = f_open
+                    f_cur[col] = Int32(f_val)
+                    var h_best = Int64(0)
+                    var src = UInt64(0)
+                    var h_start = start_bonus + sub
+                    if h_start > 0:
+                        h_best = h_start
+                        src = UInt64(0)
+                    if i > 0 and j > 0:
+                        var h_diag = Int64(h_prev[col]) + sub
+                        if h_diag > h_best:
+                            h_best = h_diag
+                            src = UInt64(1)
+                    if e_val > h_best:
+                        h_best = e_val
+                        src = UInt64(2)
+                    if f_val > h_best:
+                        h_best = f_val
+                        src = UInt64(3)
+                    h_cur[col] = Int32(h_best)
+                    m_row |= src << UInt64(col * 2)
+                    if h_best > 0:
+                        var tot = h_best + end_bonus
+                        if tot > best_tot:
+                            best_tot = tot
+                            best_i = i
+                            best_col = col
+                    col += 1
+                tb_m[i] = m_row
+                tb_e[i] = e_row
+                tb_f[i] = f_row
+                var c2 = Int64(0)
+                while c2 < SW_BW:
+                    h_prev[c2] = h_cur[c2]
+                    e_prev[c2] = e_cur[c2]
+                    c2 += 1
+                i += 1
+
+            if best_i < 0 or (best_tot - 10) <= cur_score or (best_tot - 10) < 30:
+                return False
+
+            var ti = best_i
+            var tcol = best_col
+            var state = Int64(0)
+            var cur_op = Int64(0)
+            var cur_len = Int64(0)
+            var n_indels = Int64(0)
+            var ind_kind = Int64(0)
+            var ind_len = Int64(0)
+            var ind_q_start = Int64(0)
+            var subst_nm = Int64(0)
+            var start_i = best_i
+            var start_j = base_local + best_i + (best_col - SW_W)
+            var steps = Int64(0)
+            var max_steps = qlen + Int64(SW_BW) + 4
+            var ok_tb = False
+            while steps < max_steps:
+                steps += 1
+                if ti < 0 or tcol < 0 or tcol >= SW_BW:
+                    break
+                var tj = base_local + ti + (tcol - SW_W)
+                if state == 0:
+                    var code = Int64((tb_m[ti] >> UInt64(tcol * 2)) & 3)
+                    if code == 0 or code == 1:
+                        if cur_op == 1 or cur_op == 2:
+                            n_indels += 1
+                            ind_kind = cur_op
+                            ind_len = cur_len
+                            ind_q_start = ti + 1
+                            cur_op = 0
+                            cur_len = 0
+                        if tj < 0 or tj >= clen:
+                            break
+                        var rb_t = _fm_pac_base(pac, coff + tj)
+                        var qc_t = Int64(q_arr[ti])
+                        if rb_t > 3 or qc_t > 3 or rb_t != qc_t:
+                            subst_nm += 1
+                        start_i = ti
+                        start_j = tj
+                        if code == 0 or ti == 0 or tj == 0:
+                            ok_tb = True
+                            break
+                        ti -= 1
+                    elif code == 2:
+                        state = 1
+                    else:
+                        state = 2
+                elif state == 1:
+                    if cur_op == 1:
+                        cur_len += 1
+                    else:
+                        if cur_op == 2:
+                            n_indels += 1
+                            ind_kind = cur_op
+                            ind_len = cur_len
+                            ind_q_start = ti + 1
+                        cur_op = 1
+                        cur_len = 1
+                    var ext_e = (tb_e[ti] >> UInt32(tcol)) & 1
+                    ti -= 1
+                    tcol += 1
+                    if ext_e == 0:
+                        state = 0
+                else:
+                    if cur_op == 2:
+                        cur_len += 1
+                    else:
+                        if cur_op == 1:
+                            n_indels += 1
+                            ind_kind = cur_op
+                            ind_len = cur_len
+                            ind_q_start = ti + 1
+                        cur_op = 2
+                        cur_len = 1
+                    var ext_f = (tb_f[ti] >> UInt32(tcol)) & 1
+                    tcol -= 1
+                    if ext_f == 0:
+                        state = 0
+
+            if not ok_tb:
+                return False
+            if cur_op == 1 or cur_op == 2:
+                n_indels += 1
+                ind_kind = cur_op
+                ind_len = cur_len
+                ind_q_start = start_i
+            if n_indels > 1 or start_j < 0 or subst_nm > budget:
+                return False
+            var new_sl = start_i
+            var new_sr = qlen - 1 - best_i
+            if new_sl < 0 or new_sr < 0 or new_sl + new_sr >= qlen:
+                return False
+            var new_alen = qlen - new_sl - new_sr
+            if new_alen < 30:
+                return False
+            var new_indel = UInt32(0)
+            if n_indels == 1:
+                var split = ind_q_start - new_sl
+                if ind_len < 1 or ind_len > 12 or split < 1:
+                    return False
+                if ind_kind == 1 and split + ind_len >= new_alen:
+                    return False
+                if ind_kind == 2 and split >= new_alen:
+                    return False
+                new_indel = _fm_indel_pack_gpu(ind_kind, ind_len, split)
+            var rspan = new_alen
+            if n_indels == 1:
+                if ind_kind == 1:
+                    rspan = new_alen - ind_len
+                elif ind_kind == 2:
+                    rspan = new_alen + ind_len
+            if start_j + rspan > clen:
+                return False
+            var exact_sc = _fm_align_score_gpu(new_alen, subst_nm, new_sl, new_sr, new_indel)
+            if exact_sc < 30 or exact_sc <= cur_score:
+                return False
+            out_pos = start_j
+            out_sl = new_sl
+            out_sr = new_sr
+            out_nm = subst_nm
+            out_indel = new_indel
+            return True
+
         def fm_seed_extend_kernel(
             bwt: Pointer[UInt32, MutAnyOrigin],
             sa: Pointer[UInt64, MutAnyOrigin],
@@ -2989,6 +3844,13 @@ def map_fastq_fm_gpu(
             out_sr: Pointer[UInt32, MutAnyOrigin],
             out_nm: Pointer[UInt32, MutAnyOrigin],
             out_indel: Pointer[UInt32, MutAnyOrigin],
+            cand_rid: Pointer[Int32, MutAnyOrigin],
+            cand_pos: Pointer[UInt32, MutAnyOrigin],
+            cand_score: Pointer[Int16, MutAnyOrigin],
+            cand_meta: Pointer[UInt32, MutAnyOrigin],
+            cand_indel: Pointer[UInt32, MutAnyOrigin],
+            cand_n: Pointer[UInt8, MutAnyOrigin],
+            save_topk: Int64,
         ):
             var rid = Int64(block_idx.x * block_dim.x + thread_idx.x)
             if rid >= n_reads:
@@ -3001,6 +3863,8 @@ def map_fastq_fm_gpu(
             out_sr[unsafe_offset=rid] = 0
             out_nm[unsafe_offset=rid] = 0
             out_indel[unsafe_offset=rid] = UInt32(0)
+            if save_topk != 0:
+                cand_n[unsafe_offset=rid] = UInt8(0)
             var qlen = Int64(read_lens[unsafe_offset=rid])
             if qlen < seed_len:
                 return
@@ -3049,6 +3913,12 @@ def map_fastq_fm_gpu(
             var best_rep_l: UInt64 = 0
             var best_rep_s = Int64(-1)
             var best_rep_e = Int64(-1)
+            var c_rid = Array[Int32, 8](fill=Int32(-1))
+            var c_pos = Array[UInt32, 8](fill=UInt32(0))
+            var c_sc = Array[Int16, 8](fill=Int16(-32768))
+            var c_meta = Array[UInt32, 8](fill=UInt32(0))
+            var c_ind = Array[UInt32, 8](fill=UInt32(0))
+            var c_n = Int64(0)
 
             # Unique SMEM: left-extend from each right endpoint until occ==1.
             # Multi-hit seeds use a separate budget and deferred repeat fallback.
@@ -3496,11 +4366,26 @@ def map_fastq_fm_gpu(
                                                     out_sr[unsafe_offset=rid] = UInt32(0)
                                                     out_nm[unsafe_offset=rid] = UInt32(0)
                                                     out_indel[unsafe_offset=rid] = UInt32(0)
+                                                    if save_topk != 0:
+                                                        var cb0 = rid * 8
+                                                        cand_rid[unsafe_offset=cb0] = Int32(crid)
+                                                        cand_pos[unsafe_offset=cb0] = UInt32(local)
+                                                        cand_score[unsafe_offset=cb0] = Int16(qlen if qlen <= 32767 else 32767)
+                                                        cand_meta[unsafe_offset=cb0] = _fm_pack_cand_meta_gpu(is_rev, 0, 0, 0, True, False)
+                                                        cand_indel[unsafe_offset=cb0] = UInt32(0)
+                                                        cand_n[unsafe_offset=rid] = UInt8(1)
                                                     return
                                                 # Candidate 1: gapless (BWA-MEM -T 30 raw score floor).
                                                 var alen0 = qlen - sl0 - sr0
                                                 if nm_all <= budget and alen0 >= min_seed_alen and (alen0 - 5 * nm_all) >= 30:
                                                     var sc_g = _fm_align_score_gpu(alen0, nm_all, sl0, sr0, UInt32(0))
+                                                    if save_topk != 0:
+                                                        _fm_record_cand_gpu(
+                                                            c_rid, c_pos, c_sc, c_meta, c_ind, c_n,
+                                                            crid, local + sl0, sc_g,
+                                                            _fm_pack_cand_meta_gpu(is_rev, sl0, sr0, nm_all, seed_unique, seed_truncated),
+                                                            UInt32(0),
+                                                        )
                                                     if seed_unique and (not seed_truncated) and nm_all <= 2 and alen0 >= qlen - 4:
                                                         unique_low_nm_seen = True
                                                     var cand_pos_g = local + sl0
@@ -3552,6 +4437,13 @@ def map_fastq_fm_gpu(
                                                     var c_alen = qlen - c_sl - c_sr
                                                     if clip_ok and c_nm <= budget and c_alen >= min_seed_alen and (c_alen - 5 * c_nm) >= 30:
                                                         var sc_c = _fm_align_score_gpu(c_alen, c_nm, c_sl, c_sr, UInt32(0))
+                                                        if save_topk != 0:
+                                                            _fm_record_cand_gpu(
+                                                                c_rid, c_pos, c_sc, c_meta, c_ind, c_n,
+                                                                crid, local + c_sl, sc_c,
+                                                                _fm_pack_cand_meta_gpu(is_rev, c_sl, c_sr, c_nm, seed_unique, seed_truncated),
+                                                                UInt32(0),
+                                                            )
                                                         var cand_pos_c = local + c_sl
                                                         var dpos_c = cand_pos_c - best_pos
                                                         if dpos_c < 0:
@@ -3599,6 +4491,13 @@ def map_fastq_fm_gpu(
                                                         coff, clen, local, 0, qlen, 12, budget,
                                                         ind_sc, ind_snm, ind_local, ind_spec,
                                                     ):
+                                                        if save_topk != 0:
+                                                            _fm_record_cand_gpu(
+                                                                c_rid, c_pos, c_sc, c_meta, c_ind, c_n,
+                                                                crid, ind_local, ind_sc,
+                                                                _fm_pack_cand_meta_gpu(is_rev, 0, 0, ind_snm, seed_unique, seed_truncated),
+                                                                ind_spec,
+                                                            )
                                                         var dpos_i = ind_local - best_pos
                                                         if dpos_i < 0:
                                                             dpos_i = -dpos_i
@@ -3671,6 +4570,17 @@ def map_fastq_fm_gpu(
                 out_sr[unsafe_offset=rid] = UInt32(best_sr)
                 out_nm[unsafe_offset=rid] = UInt32(best_nm)
                 out_indel[unsafe_offset=rid] = best_indel
+            if save_topk != 0:
+                var cb = rid * 8
+                var ck = Int64(0)
+                while ck < c_n:
+                    cand_rid[unsafe_offset=cb + ck] = c_rid[ck]
+                    cand_pos[unsafe_offset=cb + ck] = c_pos[ck]
+                    cand_score[unsafe_offset=cb + ck] = c_sc[ck]
+                    cand_meta[unsafe_offset=cb + ck] = c_meta[ck]
+                    cand_indel[unsafe_offset=cb + ck] = c_ind[ck]
+                    ck += 1
+                cand_n[unsafe_offset=rid] = UInt8(c_n)
 
         @inline(.always)
         def _fm_mspan_gpu(
@@ -4017,7 +4927,25 @@ def map_fastq_fm_gpu(
                                 best_sl = c_sl
                                 best_sr = c_sr
                                 best_indel = UInt32(0)
-                        if cand_mm <= 6:
+                        if cand_mm <= budget + 15 and qlen <= 256:
+                            var sw_pos = Int64(0)
+                            var sw_sl = Int64(0)
+                            var sw_sr = Int64(0)
+                            var sw_nm = Int64(0)
+                            var sw_ind = UInt32(0)
+                            if _fm_banded_sw_gpu(
+                                pac, codes, q_base, qlen, cand_rev,
+                                coff, clen, cand_local, budget, best_sc,
+                                sw_pos, sw_sl, sw_sr, sw_nm, sw_ind,
+                            ):
+                                best_sc = _fm_align_score_gpu(qlen - sw_sl - sw_sr, sw_nm, sw_sl, sw_sr, sw_ind)
+                                best_nm = sw_nm
+                                best_pos = sw_pos
+                                best_flag = cand_rev * 16
+                                best_sl = sw_sl
+                                best_sr = sw_sr
+                                best_indel = sw_ind
+                        elif cand_mm <= 6:
                             var ind_sc = best_sc
                             var ind_snm = Int64(0)
                             var ind_local = cand_local
@@ -4197,6 +5125,304 @@ def map_fastq_fm_gpu(
                         max_len, window, max_diff, max_soft, max_insert, dst, src, True,
                         out_rid, out_pos, out_mapq, out_flag, out_sl, out_sr, out_nm, out_indel,
                     )
+
+        def fm_pe_pair_kernel(
+            read_lens: Pointer[UInt32, MutAnyOrigin],
+            n_pairs: Int64,
+            max_insert: Int64,
+            cand_rid: Pointer[Int32, MutAnyOrigin],
+            cand_pos: Pointer[UInt32, MutAnyOrigin],
+            cand_score: Pointer[Int16, MutAnyOrigin],
+            cand_meta: Pointer[UInt32, MutAnyOrigin],
+            cand_indel: Pointer[UInt32, MutAnyOrigin],
+            cand_n: Pointer[UInt8, MutAnyOrigin],
+            out_rid: Pointer[Int32, MutAnyOrigin],
+            out_pos: Pointer[UInt32, MutAnyOrigin],
+            out_mapq: Pointer[UInt32, MutAnyOrigin],
+            out_flag: Pointer[Int32, MutAnyOrigin],
+            out_sl: Pointer[UInt32, MutAnyOrigin],
+            out_sr: Pointer[UInt32, MutAnyOrigin],
+            out_nm: Pointer[UInt32, MutAnyOrigin],
+            out_indel: Pointer[UInt32, MutAnyOrigin],
+        ):
+            var pi = Int64(block_idx.x * block_dim.x + thread_idx.x)
+            if pi >= n_pairs:
+                return
+            var i1 = pi
+            var i2 = pi + n_pairs
+            var n1 = Int64(cand_n[unsafe_offset=i1])
+            var n2 = Int64(cand_n[unsafe_offset=i2])
+            if n1 <= 0 or n2 <= 0:
+                return
+            var cur_rid1 = Int64(out_rid[unsafe_offset=i1])
+            var cur_rid2 = Int64(out_rid[unsafe_offset=i2])
+            var cur_proper = _fm_proper_fr_idx_gpu(
+                i1, i2, max_insert,
+                out_rid, out_pos, out_flag, out_sl, out_sr, out_indel, read_lens,
+            )
+            if n1 == 1 and n2 == 1 and cur_proper:
+                return
+            var qlen1 = Int64(read_lens[unsafe_offset=i1])
+            var qlen2 = Int64(read_lens[unsafe_offset=i2])
+            var cur_sc1 = Int64(-999999)
+            if cur_rid1 >= 0:
+                var csl1 = Int64(out_sl[unsafe_offset=i1])
+                var csr1 = Int64(out_sr[unsafe_offset=i1])
+                cur_sc1 = _fm_align_score_gpu(qlen1 - csl1 - csr1, Int64(out_nm[unsafe_offset=i1]), csl1, csr1, out_indel[unsafe_offset=i1])
+            var cur_sc2 = Int64(-999999)
+            if cur_rid2 >= 0:
+                var csl2 = Int64(out_sl[unsafe_offset=i2])
+                var csr2 = Int64(out_sr[unsafe_offset=i2])
+                cur_sc2 = _fm_align_score_gpu(qlen2 - csl2 - csr2, Int64(out_nm[unsafe_offset=i2]), csl2, csr2, out_indel[unsafe_offset=i2])
+            var cur_pair_jsc = Int64(-999999)
+            if cur_proper:
+                var c_isz = _fm_isize_gpu(
+                    Int64(out_pos[unsafe_offset=i1]), qlen1, Int64(out_sl[unsafe_offset=i1]), Int64(out_sr[unsafe_offset=i1]), out_indel[unsafe_offset=i1],
+                    Int64(out_pos[unsafe_offset=i2]), qlen2, Int64(out_sl[unsafe_offset=i2]), Int64(out_sr[unsafe_offset=i2]), out_indel[unsafe_offset=i2],
+                )
+                var c_pen = Int64(0) if c_isz <= 600 else (c_isz - 600) // 150
+                if c_pen > 4:
+                    c_pen = 4
+                cur_pair_jsc = cur_sc1 + cur_sc2 - c_pen
+            var b1 = i1 * 8
+            var b2 = i2 * 8
+            var best_k1 = Int64(-1)
+            var best_k2 = Int64(-1)
+            var best_jsc = Int64(-999999)
+            var second_jsc = Int64(-999999)
+            var n_best = Int64(0)
+            var best_p1 = Int64(0)
+            var best_p2 = Int64(0)
+            var best_r1 = Int64(-1)
+            var k1 = Int64(0)
+            while k1 < n1:
+                var r1 = Int64(cand_rid[unsafe_offset=b1 + k1])
+                var p1 = Int64(cand_pos[unsafe_offset=b1 + k1])
+                var s1 = Int64(cand_score[unsafe_offset=b1 + k1])
+                var m1 = cand_meta[unsafe_offset=b1 + k1]
+                var fl1 = Int64(m1 & 1) * 16
+                var sl1 = Int64((m1 >> 1) & 1023)
+                var sr1 = Int64((m1 >> 11) & 1023)
+                var ind1 = cand_indel[unsafe_offset=b1 + k1]
+                var k2 = Int64(0)
+                while k2 < n2:
+                    var r2 = Int64(cand_rid[unsafe_offset=b2 + k2])
+                    if r1 == r2 and r1 >= 0:
+                        var p2 = Int64(cand_pos[unsafe_offset=b2 + k2])
+                        var m2 = cand_meta[unsafe_offset=b2 + k2]
+                        var fl2 = Int64(m2 & 1) * 16
+                        var sl2 = Int64((m2 >> 1) & 1023)
+                        var sr2 = Int64((m2 >> 11) & 1023)
+                        var ind2 = cand_indel[unsafe_offset=b2 + k2]
+                        if _fm_proper_fr_vals_gpu(
+                            r1, p1, fl1, sl1, sr1, ind1, qlen1,
+                            r2, p2, fl2, sl2, sr2, ind2, qlen2,
+                            max_insert,
+                        ):
+                            var isz = _fm_isize_gpu(
+                                p1, qlen1, sl1, sr1, ind1,
+                                p2, qlen2, sl2, sr2, ind2,
+                            )
+                            var ipen = Int64(0) if isz <= 600 else (isz - 600) // 150
+                            if ipen > 4:
+                                ipen = 4
+                            var jsc = s1 + Int64(cand_score[unsafe_offset=b2 + k2]) - ipen
+                            var same_best = False
+                            if best_k1 >= 0:
+                                var d1 = p1 - best_p1
+                                if d1 < 0:
+                                    d1 = -d1
+                                var d2 = p2 - best_p2
+                                if d2 < 0:
+                                    d2 = -d2
+                                if r1 == best_r1 and d1 <= 16 and d2 <= 16:
+                                    same_best = True
+                            if jsc > best_jsc:
+                                if best_k1 >= 0 and (not same_best):
+                                    second_jsc = best_jsc
+                                best_jsc = jsc
+                                best_k1 = k1
+                                best_k2 = k2
+                                best_r1 = r1
+                                best_p1 = p1
+                                best_p2 = p2
+                                n_best = 1
+                            elif jsc == best_jsc:
+                                if not same_best:
+                                    n_best += 1
+                            elif jsc > second_jsc and (not same_best):
+                                second_jsc = jsc
+                    k2 += 1
+                k1 += 1
+            if best_k1 < 0:
+                return
+            if cur_proper:
+                if best_jsc <= cur_pair_jsc:
+                    return
+            else:
+                var best_se1 = cur_sc1
+                var t1 = Int64(0)
+                while t1 < n1:
+                    var sv1 = Int64(cand_score[unsafe_offset=b1 + t1])
+                    if sv1 > best_se1:
+                        best_se1 = sv1
+                    t1 += 1
+                var best_se2 = cur_sc2
+                var t2 = Int64(0)
+                while t2 < n2:
+                    var sv2 = Int64(cand_score[unsafe_offset=b2 + t2])
+                    if sv2 > best_se2:
+                        best_se2 = sv2
+                    t2 += 1
+                var unpaired_pen = Int64(35) if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else Int64(25)
+                if best_jsc < best_se1 + best_se2 - unpaired_pen:
+                    return
+            var wm1 = cand_meta[unsafe_offset=b1 + best_k1]
+            var wm2 = cand_meta[unsafe_offset=b2 + best_k2]
+            var wsl1 = Int64((wm1 >> 1) & 1023)
+            var wsr1 = Int64((wm1 >> 11) & 1023)
+            var wnm1 = Int64((wm1 >> 21) & 255)
+            var wtr1 = ((wm1 >> 30) & 1) != 0
+            var wsc1 = Int64(cand_score[unsafe_offset=b1 + best_k1])
+            var wsl2 = Int64((wm2 >> 1) & 1023)
+            var wsr2 = Int64((wm2 >> 11) & 1023)
+            var wnm2 = Int64((wm2 >> 21) & 255)
+            var wtr2 = ((wm2 >> 30) & 1) != 0
+            var wsc2 = Int64(cand_score[unsafe_offset=b2 + best_k2])
+            var cur_mq1 = Int64(out_mapq[unsafe_offset=i1])
+            var cur_mq2 = Int64(out_mapq[unsafe_offset=i2])
+            var mq_p: Int64
+            if n_best > 1 or (second_jsc >= best_jsc and second_jsc > Int64(-999999)):
+                mq_p = 0
+            elif second_jsc > Int64(-999999):
+                mq_p = (best_jsc - second_jsc) * 3
+                if mq_p > 60:
+                    mq_p = 60
+            else:
+                mq_p = cur_mq1 if cur_mq1 >= cur_mq2 else cur_mq2
+                if mq_p < 40:
+                    mq_p = 40
+            if wtr1 and wtr2 and mq_p > 15:
+                mq_p = 15
+            var alen1 = qlen1 - wsl1 - wsr1
+            var alen2 = qlen2 - wsl2 - wsr2
+            var mq1_out = mq_p
+            var mq2_out = mq_p
+            if (alen1 < 80 or wsc1 < alen1 - 25) and mq1_out > 45:
+                mq1_out = 45
+            if (alen2 < 80 or wsc2 < alen2 - 25) and mq2_out > 45:
+                mq2_out = 45
+            if (not wtr1) and cur_mq1 > mq1_out and n_best == 1 and second_jsc < best_jsc:
+                mq1_out = cur_mq1
+            if (not wtr2) and cur_mq2 > mq2_out and n_best == 1 and second_jsc < best_jsc:
+                mq2_out = cur_mq2
+            out_rid[unsafe_offset=i1] = cand_rid[unsafe_offset=b1 + best_k1]
+            out_pos[unsafe_offset=i1] = cand_pos[unsafe_offset=b1 + best_k1]
+            out_mapq[unsafe_offset=i1] = UInt32(mq1_out)
+            out_flag[unsafe_offset=i1] = Int32((wm1 & 1) * 16)
+            out_sl[unsafe_offset=i1] = UInt32(wsl1)
+            out_sr[unsafe_offset=i1] = UInt32(wsr1)
+            out_nm[unsafe_offset=i1] = UInt32(wnm1)
+            out_indel[unsafe_offset=i1] = cand_indel[unsafe_offset=b1 + best_k1]
+            out_rid[unsafe_offset=i2] = cand_rid[unsafe_offset=b2 + best_k2]
+            out_pos[unsafe_offset=i2] = cand_pos[unsafe_offset=b2 + best_k2]
+            out_mapq[unsafe_offset=i2] = UInt32(mq2_out)
+            out_flag[unsafe_offset=i2] = Int32((wm2 & 1) * 16)
+            out_sl[unsafe_offset=i2] = UInt32(wsl2)
+            out_sr[unsafe_offset=i2] = UInt32(wsr2)
+            out_nm[unsafe_offset=i2] = UInt32(wnm2)
+            out_indel[unsafe_offset=i2] = cand_indel[unsafe_offset=b2 + best_k2]
+
+        def fm_banded_sw_kernel(
+            pac: Pointer[UInt8, MutAnyOrigin],
+            contig_off: Pointer[UInt64, MutAnyOrigin],
+            contig_len: Pointer[UInt32, MutAnyOrigin],
+            n_contigs: Int64,
+            codes: Pointer[UInt8, MutAnyOrigin],
+            read_lens: Pointer[UInt32, MutAnyOrigin],
+            max_len: Int64,
+            n_seq: Int64,
+            max_diff: Int64,
+            max_insert: Int64,
+            paired_i: Int64,
+            out_rid: Pointer[Int32, MutAnyOrigin],
+            out_pos: Pointer[UInt32, MutAnyOrigin],
+            out_flag: Pointer[Int32, MutAnyOrigin],
+            out_sl: Pointer[UInt32, MutAnyOrigin],
+            out_sr: Pointer[UInt32, MutAnyOrigin],
+            out_nm: Pointer[UInt32, MutAnyOrigin],
+            out_indel: Pointer[UInt32, MutAnyOrigin],
+        ):
+            var rid = Int64(block_idx.x * block_dim.x + thread_idx.x)
+            if rid >= n_seq:
+                return
+            var crid = Int64(out_rid[unsafe_offset=rid])
+            if crid < 0 or crid >= n_contigs:
+                return
+            var qlen = Int64(read_lens[unsafe_offset=rid])
+            if qlen <= 0 or qlen > 256:
+                return
+            var sl = Int64(out_sl[unsafe_offset=rid])
+            var sr = Int64(out_sr[unsafe_offset=rid])
+            var nm = Int64(out_nm[unsafe_offset=rid])
+            var ind = out_indel[unsafe_offset=rid]
+            if nm < 2 and (sl + sr) < 6 and ind == 0:
+                return
+            var coff = Int64(contig_off[unsafe_offset=crid])
+            var clen = Int64(contig_len[unsafe_offset=crid])
+            var pos = Int64(out_pos[unsafe_offset=rid])
+            var fl = Int64(out_flag[unsafe_offset=rid])
+            var is_rev = Int64(1) if (fl & 16) != 0 else Int64(0)
+            var base_local = pos - sl
+            if base_local < 0:
+                base_local = 0
+            var cur_alen = qlen - sl - sr
+            var cur_sc = _fm_align_score_gpu(cur_alen, nm, sl, sr, ind)
+            var budget = max_diff
+            if budget < 2:
+                budget = 2
+            var score_budget = (qlen - 30) // 5
+            if score_budget > budget:
+                budget = score_budget
+            if budget > qlen // 2:
+                budget = qlen // 2
+            var sw_pos = Int64(0)
+            var sw_sl = Int64(0)
+            var sw_sr = Int64(0)
+            var sw_nm = Int64(0)
+            var sw_ind = UInt32(0)
+            if not _fm_banded_sw_gpu(
+                pac, codes, rid * max_len, qlen, is_rev,
+                coff, clen, base_local, budget, cur_sc,
+                sw_pos, sw_sl, sw_sr, sw_nm, sw_ind,
+            ):
+                return
+            if paired_i != 0:
+                var n_pairs = n_seq // 2
+                var mate = rid + n_pairs if rid < n_pairs else rid - n_pairs
+                var was_proper = _fm_proper_fr_idx_gpu(
+                    rid, mate, max_insert,
+                    out_rid, out_pos, out_flag, out_sl, out_sr, out_indel, read_lens,
+                )
+                if was_proper:
+                    var now_proper = _fm_proper_fr_vals_gpu(
+                        crid, sw_pos, fl, sw_sl, sw_sr, sw_ind, qlen,
+                        Int64(out_rid[unsafe_offset=mate]),
+                        Int64(out_pos[unsafe_offset=mate]),
+                        Int64(out_flag[unsafe_offset=mate]),
+                        Int64(out_sl[unsafe_offset=mate]),
+                        Int64(out_sr[unsafe_offset=mate]),
+                        out_indel[unsafe_offset=mate],
+                        Int64(read_lens[unsafe_offset=mate]),
+                        max_insert,
+                    )
+                    if not now_proper:
+                        return
+            out_pos[unsafe_offset=rid] = UInt32(sw_pos)
+            out_sl[unsafe_offset=rid] = UInt32(sw_sl)
+            out_sr[unsafe_offset=rid] = UInt32(sw_sr)
+            out_nm[unsafe_offset=rid] = UInt32(sw_nm)
+            out_indel[unsafe_offset=rid] = sw_ind
 
         var api = _device_api(resolved)
         var ctx = DeviceContext(api=api)
@@ -4419,6 +5645,14 @@ def map_fastq_fm_gpu(
         var dev_sr = ctx.enqueue_create_buffer[DType.uint32](cap_n)
         var dev_nm = ctx.enqueue_create_buffer[DType.uint32](cap_n)
         var dev_indel = ctx.enqueue_create_buffer[DType.uint32](cap_n)
+        var cand_cap = (cap_n * 8) if paired else 8
+        var cand_n_cap = cap_n if paired else 1
+        var dev_cand_rid = ctx.enqueue_create_buffer[DType.int32](cand_cap)
+        var dev_cand_pos = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_score = ctx.enqueue_create_buffer[DType.int16](cand_cap)
+        var dev_cand_meta = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_indel = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_n = ctx.enqueue_create_buffer[DType.uint8](cand_n_cap)
         var host_rid = ctx.enqueue_create_host_buffer[DType.int32](cap_n)
         var host_pos = ctx.enqueue_create_host_buffer[DType.uint32](cap_n)
         var host_mapq = ctx.enqueue_create_host_buffer[DType.uint32](cap_n)
@@ -4440,6 +5674,12 @@ def map_fastq_fm_gpu(
         var dev_sr1 = ctx.enqueue_create_buffer[DType.uint32](cap_n)
         var dev_nm1 = ctx.enqueue_create_buffer[DType.uint32](cap_n)
         var dev_indel1 = ctx.enqueue_create_buffer[DType.uint32](cap_n)
+        var dev_cand_rid1 = ctx.enqueue_create_buffer[DType.int32](cand_cap)
+        var dev_cand_pos1 = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_score1 = ctx.enqueue_create_buffer[DType.int16](cand_cap)
+        var dev_cand_meta1 = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_indel1 = ctx.enqueue_create_buffer[DType.uint32](cand_cap)
+        var dev_cand_n1 = ctx.enqueue_create_buffer[DType.uint8](cand_n_cap)
         var host_rid1 = ctx.enqueue_create_host_buffer[DType.int32](cap_n)
         var host_pos1 = ctx.enqueue_create_host_buffer[DType.uint32](cap_n)
         var host_mapq1 = ctx.enqueue_create_host_buffer[DType.uint32](cap_n)
@@ -4516,6 +5756,12 @@ def map_fastq_fm_gpu(
             mut dev_sr: DeviceBuffer[DType.uint32],
             mut dev_nm: DeviceBuffer[DType.uint32],
             mut dev_indel: DeviceBuffer[DType.uint32],
+            mut dev_cand_rid: DeviceBuffer[DType.int32],
+            mut dev_cand_pos: DeviceBuffer[DType.uint32],
+            mut dev_cand_score: DeviceBuffer[DType.int16],
+            mut dev_cand_meta: DeviceBuffer[DType.uint32],
+            mut dev_cand_indel: DeviceBuffer[DType.uint32],
+            mut dev_cand_n: DeviceBuffer[DType.uint8],
             mut ev: DeviceEvent,
             n_bases: Int,
             n_seq: Int,
@@ -4592,9 +5838,40 @@ def map_fastq_fm_gpu(
                 dev_sr.unsafe_ptr(),
                 dev_nm.unsafe_ptr(),
                 dev_indel.unsafe_ptr(),
+                dev_cand_rid.unsafe_ptr(),
+                dev_cand_pos.unsafe_ptr(),
+                dev_cand_score.unsafe_ptr(),
+                dev_cand_meta.unsafe_ptr(),
+                dev_cand_indel.unsafe_ptr(),
+                dev_cand_n.unsafe_ptr(),
+                Int64(1) if paired else Int64(0),
                 grid_dim=grid_r,
                 block_dim=256,
             )
+            if paired:
+                var n_pairs_pe = n_seq // 2
+                var grid_pe = (n_pairs_pe + 256 - 1) // 256
+                ctx.enqueue_function[fm_pe_pair_kernel](
+                    dev_lens.unsafe_ptr(),
+                    Int64(n_pairs_pe),
+                    Int64(max_insert),
+                    dev_cand_rid.unsafe_ptr(),
+                    dev_cand_pos.unsafe_ptr(),
+                    dev_cand_score.unsafe_ptr(),
+                    dev_cand_meta.unsafe_ptr(),
+                    dev_cand_indel.unsafe_ptr(),
+                    dev_cand_n.unsafe_ptr(),
+                    dev_rid.unsafe_ptr(),
+                    dev_pos.unsafe_ptr(),
+                    dev_mapq.unsafe_ptr(),
+                    dev_flag.unsafe_ptr(),
+                    dev_sl.unsafe_ptr(),
+                    dev_sr.unsafe_ptr(),
+                    dev_nm.unsafe_ptr(),
+                    dev_indel.unsafe_ptr(),
+                    grid_dim=grid_pe,
+                    block_dim=256,
+                )
             if paired and rescue_win > 0:
                 var n_pairs = n_seq // 2
                 var grid_p = (n_pairs + 256 - 1) // 256
@@ -4623,6 +5900,28 @@ def map_fastq_fm_gpu(
                     grid_dim=grid_p,
                     block_dim=256,
                 )
+            ctx.enqueue_function[fm_banded_sw_kernel](
+                index_pac.unsafe_ptr(),
+                index_coff.unsafe_ptr(),
+                index_clen.unsafe_ptr(),
+                Int64(n_contigs),
+                dev_codes.unsafe_ptr(),
+                dev_lens.unsafe_ptr(),
+                Int64(max_len),
+                Int64(n_seq),
+                Int64(max_diff),
+                Int64(max_insert),
+                Int64(1) if paired else Int64(0),
+                dev_rid.unsafe_ptr(),
+                dev_pos.unsafe_ptr(),
+                dev_flag.unsafe_ptr(),
+                dev_sl.unsafe_ptr(),
+                dev_sr.unsafe_ptr(),
+                dev_nm.unsafe_ptr(),
+                dev_indel.unsafe_ptr(),
+                grid_dim=grid_r,
+                block_dim=256,
+            )
             ctx.enqueue_copy(src_buf=dev_rid, dst_buf=host_rid)
             ctx.enqueue_copy(src_buf=dev_pos, dst_buf=host_pos)
             ctx.enqueue_copy(src_buf=dev_mapq, dst_buf=host_mapq)
@@ -4755,6 +6054,12 @@ def map_fastq_fm_gpu(
                         dev_sr,
                         dev_nm,
                         dev_indel,
+                        dev_cand_rid,
+                        dev_cand_pos,
+                        dev_cand_score,
+                        dev_cand_meta,
+                        dev_cand_indel,
+                        dev_cand_n,
                         ev0,
                         fire_n_bases,
                         fire_n_seq,
@@ -4810,6 +6115,12 @@ def map_fastq_fm_gpu(
                         dev_sr1,
                         dev_nm1,
                         dev_indel1,
+                        dev_cand_rid1,
+                        dev_cand_pos1,
+                        dev_cand_score1,
+                        dev_cand_meta1,
+                        dev_cand_indel1,
+                        dev_cand_n1,
                         ev1,
                         fire_n_bases,
                         fire_n_seq,
@@ -5435,6 +6746,12 @@ def map_fastq_fm_gpu(
                         dev_sr,
                         dev_nm,
                         dev_indel,
+                        dev_cand_rid,
+                        dev_cand_pos,
+                        dev_cand_score,
+                        dev_cand_meta,
+                        dev_cand_indel,
+                        dev_cand_n,
                         ev0,
                         fire_n_bases,
                         fire_n_seq,
@@ -5490,6 +6807,12 @@ def map_fastq_fm_gpu(
                         dev_sr1,
                         dev_nm1,
                         dev_indel1,
+                        dev_cand_rid1,
+                        dev_cand_pos1,
+                        dev_cand_score1,
+                        dev_cand_meta1,
+                        dev_cand_indel1,
+                        dev_cand_n1,
                         ev1,
                         fire_n_bases,
                         fire_n_seq,
