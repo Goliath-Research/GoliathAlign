@@ -8,6 +8,19 @@ License: MIT ([`LICENSE`](LICENSE)). `methylgrapher/` is a methylGrapher derivat
 
 Longer notes live under [`docs/`](docs/index.md) and on the published site at <https://goliath-research.github.io/GoliathAlign/>. Pull requests build that MkDocs Material site in the CI docs job and do not deploy. Pushes to `main` publish it with GitHub Pages.
 
+## Scope and ecosystem positioning
+
+The Mojo bioinformatics ecosystem includes strong low-level kernels and building blocks — such as `karan` (CPU/GPU pairwise alignment, affine gaps, A*PA2 edit distance, and chaining work), `ish` (Bio-Rad SIMD/GPU score-threshold CLI filter, *Bioinformatics Advances*), `AffineGaps` (GPU Needleman–Wunsch / Smith–Waterman / Levenshtein DP with traceback), `sporos` (minimizers, syncmers, and seed indexes), and `BlazeSeq` (FASTQ parsing to GPU).
+
+`GoliathAlign` occupies a different layer: it is an **end-to-end production read mapper and methylome toolkit**, not a standalone alignment kernel library. It provides:
+
+- Reference-scale FM-index directional bisulfite alignment (`C→T` / `G→A`) in `MojoFq2bamMeth`
+- Paired-end mate rescue, calibrated `MAPQ`, true `I`/`D` CIGAR operations, and unconverted `NM` tags
+- GPU coordinate sorting, mate-consistent duplicate marking, and pure-Mojo parallel BGZF BAM emission (`0` errors under `GATK 4.6.1.0 ValidateSamFile STRICT` across all 3 A100 benchmarks on `f9c7c46`)
+- Pangenome graph mapping and methylation calling (`MojoGiraffe` / `Align` / `MethylCall`)
+- Nanopore long-read alignment and bacterial RM-motif profiling (`MojoLongReadAlign` / `MojoMotifProfile`)
+- Cross-vendor validation across CPU, NVIDIA CUDA (`sm_80`), and AMD ROCm/HIP (`gfx1150`) under MIT licensing
+
 ## Install
 
 Pixi solves the Mojo / MAX toolchain, Python, pytest, and Pyrefly for `linux-64`, `linux-aarch64`, and `osx-arm64`:
