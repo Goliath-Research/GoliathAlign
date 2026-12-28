@@ -26,6 +26,17 @@ import os
 import sys
 import json
 
+# UTF-8 / POSIX-locale bootstrap before any subprocess or log forwarding.
+try:
+    from goliath_runtime import bootstrap_cli_runtime
+except ImportError:
+    try:
+        from engine.goliath_runtime import bootstrap_cli_runtime
+    except ImportError:
+        bootstrap_cli_runtime = None  # type: ignore[assignment, misc]
+if bootstrap_cli_runtime is not None:
+    bootstrap_cli_runtime()
+
 from . import gfa
 from . import mcall
 from . import utility

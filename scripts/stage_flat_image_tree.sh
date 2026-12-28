@@ -30,6 +30,7 @@ cp -a "$REPO_ROOT"/numeric/src/. "$DEST/src/" 2>/dev/null || true
 cp -a "$REPO_ROOT"/methylgrapher/engine/. "$DEST/engine/"
 # Overwrite shims with real implementations for a self-contained flat tree
 cp -a "$REPO_ROOT"/gpu-common/python/gpu_mem.py "$DEST/engine/gpu_mem.py"
+cp -a "$REPO_ROOT"/gpu-common/python/goliath_runtime.py "$DEST/engine/goliath_runtime.py"
 cp -a "$REPO_ROOT"/fq2bam-meth/python/fq2bam_meth.py "$DEST/engine/fq2bam_meth.py"
 cp -a "$REPO_ROOT"/longread/python/longread_align.py "$DEST/engine/longread_align.py" 2>/dev/null || true
 cp -a "$REPO_ROOT"/longread/python/motif_profile.py "$DEST/engine/motif_profile.py" 2>/dev/null || true

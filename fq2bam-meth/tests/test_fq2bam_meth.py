@@ -275,7 +275,13 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "gfx1150")
     assert _mojo_target_accelerator_args("amd") == ["--target-accelerator", "amdgpu:gfx1150"]
     assert _mojo_target_accelerator_args("cpu") == []
+    monkeypatch.setattr("engine.fq2bam_meth._detect_nvidia_compute_cap", lambda: "")
     assert _mojo_target_accelerator_args("nvidia") == []
+    monkeypatch.setattr("engine.fq2bam_meth._detect_nvidia_compute_cap", lambda: "80")
+    assert _mojo_target_accelerator_args("nvidia") == [
+        "--target-accelerator",
+        "nvidia:sm_80",
+    ]
 
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "amdgpu:gfx942")
     assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]

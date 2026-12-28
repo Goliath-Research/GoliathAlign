@@ -2,6 +2,7 @@
 # Unit tests for open MAX hardware plugin DeviceContext routing.
 # Run: `pixi run mojo run -I gpu-common/src gpu-common/tests/test_gpu_plugins.mojo`
 
+from std.os import setenv, unsetenv
 from std.sys import exit
 from std.testing import assert_equal, assert_false, assert_true
 
@@ -49,6 +50,12 @@ def test_device_api_and_backend_labels() raises:
     assert_equal(kernel_target_label("opencl"), "opencl")
     assert_equal(kernel_target_label("tpu", "tpu-v5e"), "tpu-v5e")
     assert_equal(kernel_target_label("nvidia", "sm_100"), "nvidia:sm_100")
+    _ = setenv("METHYLGRAPHER_TARGET_ACCELERATOR", "nvidia:sm_80")
+    assert_equal(kernel_target_label("nvidia"), "nvidia:sm_80")
+    _ = unsetenv("METHYLGRAPHER_TARGET_ACCELERATOR")
+    _ = setenv("METHYLGRAPHER_NVIDIA_SM", "80")
+    assert_equal(kernel_target_label("nvidia"), "nvidia:sm_80")
+    _ = unsetenv("METHYLGRAPHER_NVIDIA_SM")
 
 
 def test_probe_device_context_plugin_and_cpu() raises:
