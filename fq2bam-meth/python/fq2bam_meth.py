@@ -702,7 +702,14 @@ def _select_nvidia_row_for_visible_device(
     needle = first.lower()
     for row in rows:
         uuid = row[1].lower()
-        if uuid == needle or uuid.endswith(needle) or needle in uuid:
+        # Match GPU UUID / abbreviation, or parent UUID embedded in legacy
+        # ``MIG-GPU-<uuid>/<gi>/<ci>`` visibility strings.
+        if (
+            uuid == needle
+            or uuid.endswith(needle)
+            or needle in uuid
+            or uuid in needle
+        ):
             return row
     return None
 
@@ -711,7 +718,9 @@ def _detect_nvidia_compute_cap() -> str:
     """Return compute capability digits for the CUDA-visible GPU (ordinal 0).
 
     Honors ``CUDA_VISIBLE_DEVICES``: ``nvidia-smi`` lists physical GPUs, so the
-    first CSV line is not always the device this process will open.
+    first CSV line is not always the device this process will open. MIG device
+    UUIDs (``MIG-...``) are resolved via ``nvidia-smi -i``, with a fallback that
+    matches a parent GPU UUID embedded in legacy MIG visibility strings.
     """
     visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
     first = visible.split(",")[0].strip() if visible else ""
@@ -720,6 +729,9 @@ def _detect_nvidia_compute_cap() -> str:
         if cap:
             return cap
         rows = _nvidia_smi_compute_cap_rows()
+        selected = _select_nvidia_row_for_visible_device(rows)
+        if selected is not None:
+            return _digits_from_compute_cap(selected[2])
         if rows:
             return _digits_from_compute_cap(rows[0][2])
         return ""

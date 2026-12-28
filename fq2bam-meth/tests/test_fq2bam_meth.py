@@ -334,8 +334,16 @@ def test_detect_nvidia_compute_cap_respects_cuda_visible_devices(
     )
     assert _detect_nvidia_compute_cap() == "80"
 
+    # When -i fails, match parent UUID embedded in legacy MIG-GPU-.../gi/ci.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-GPU-bbb/0/0")
     monkeypatch.setattr(
         "engine.fq2bam_meth._nvidia_smi_compute_cap_for_id", lambda _id: ""
+    )
+    assert _detect_nvidia_compute_cap() == "80"
+
+    # Modern MIG UUID with no embedded parent: fall back to first listed GPU.
+    monkeypatch.setenv(
+        "CUDA_VISIBLE_DEVICES", "MIG-c6d22c44-ee50-5f38-89f5-723ae6d75663"
     )
     assert _detect_nvidia_compute_cap() == "90"
 
