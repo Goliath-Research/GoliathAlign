@@ -647,6 +647,41 @@ def _nvidia_smi_compute_cap_rows() -> List[tuple[str, str, str]]:
     return rows
 
 
+def _digits_from_compute_cap(raw: str) -> str:
+    cc = raw.strip().replace(".", "")
+    digits = "".join(ch for ch in cc if ch.isdigit())
+    return digits if digits else ""
+
+
+def _nvidia_smi_compute_cap_for_id(gpu_id: str) -> str:
+    """Query ``compute_cap`` for one ``nvidia-smi -i`` selector (index, UUID, or MIG id)."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if not nvidia_smi or not gpu_id.strip():
+        return ""
+    try:
+        proc = subprocess.run(
+            [
+                nvidia_smi,
+                "-i",
+                gpu_id.strip(),
+                "--query-gpu=compute_cap",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            **subprocess_run_text(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return ""
+    return _digits_from_compute_cap(line[0])
+
+
 def _select_nvidia_row_for_visible_device(
     rows: List[tuple[str, str, str]],
 ) -> tuple[str, str, str] | None:
@@ -678,13 +713,22 @@ def _detect_nvidia_compute_cap() -> str:
     Honors ``CUDA_VISIBLE_DEVICES``: ``nvidia-smi`` lists physical GPUs, so the
     first CSV line is not always the device this process will open.
     """
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    first = visible.split(",")[0].strip() if visible else ""
+    if first.upper().startswith("MIG"):
+        cap = _nvidia_smi_compute_cap_for_id(first)
+        if cap:
+            return cap
+        rows = _nvidia_smi_compute_cap_rows()
+        if rows:
+            return _digits_from_compute_cap(rows[0][2])
+        return ""
+
     rows = _nvidia_smi_compute_cap_rows()
     selected = _select_nvidia_row_for_visible_device(rows)
     if selected is None:
         return ""
-    cc = selected[2].replace(".", "")
-    digits = "".join(ch for ch in cc if ch.isdigit())
-    return digits if digits else ""
+    return _digits_from_compute_cap(selected[2])
 
 
 def _detect_amdgpu_arch() -> str:

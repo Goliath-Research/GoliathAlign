@@ -328,6 +328,17 @@ def test_detect_nvidia_compute_cap_respects_cuda_visible_devices(
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "9")
     assert _detect_nvidia_compute_cap() == ""
 
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-GPU-abc/0/0")
+    monkeypatch.setattr(
+        "engine.fq2bam_meth._nvidia_smi_compute_cap_for_id", lambda _id: "80"
+    )
+    assert _detect_nvidia_compute_cap() == "80"
+
+    monkeypatch.setattr(
+        "engine.fq2bam_meth._nvidia_smi_compute_cap_for_id", lambda _id: ""
+    )
+    assert _detect_nvidia_compute_cap() == "90"
+
 
 def test_should_use_wsl_rocm_sync(tmp_path: Path):
     from engine.fq2bam_meth import _should_use_wsl_rocm_sync
