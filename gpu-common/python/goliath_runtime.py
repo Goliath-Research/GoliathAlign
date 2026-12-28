@@ -74,10 +74,18 @@ def locale_looks_ascii_only(env: Mapping[str, str] | None = None) -> bool:
 
 
 def _upgrade_ascii_locale_in_place(target: MutableMapping[str, str]) -> None:
-    """Replace ``C`` / ``POSIX`` charset locale variables with ``C.UTF-8``."""
-    for key in ("LC_ALL", "LC_CTYPE", "LANG"):
+    """Replace ``C`` / ``POSIX`` charset locale variables with ``C.UTF-8``.
+
+    Unset ``LC_ALL`` stays unset: inventing ``LC_ALL=C.UTF-8`` would override an
+    explicit UTF-8 ``LANG`` and every other ``LC_*`` category for children.
+    Only upgrade ``LC_ALL`` when it is already set to ``C`` / ``POSIX``.
+    """
+    for key in ("LC_CTYPE", "LANG"):
         if _locale_token_ascii_only(target.get(key, "")):
             target[key] = _UTF8_C_LOCALE
+    lc_all = target.get("LC_ALL", "").strip()
+    if lc_all and _locale_token_ascii_only(lc_all):
+        target["LC_ALL"] = _UTF8_C_LOCALE
     if _locale_token_ascii_only(target.get("LC_MESSAGES", "")):
         target["LC_MESSAGES"] = "C"
 

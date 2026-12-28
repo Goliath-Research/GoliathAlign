@@ -617,16 +617,16 @@ def _mojo_bin() -> List[str]:
     raise RuntimeError("mojo / pixi not found (required for Mojo linear mapper)")
 
 
-def _detect_nvidia_compute_cap() -> str:
-    """Return compute capability major digits (e.g. ``80`` for A100) from ``nvidia-smi``."""
+def _nvidia_smi_compute_cap_rows() -> List[tuple[str, str, str]]:
+    """Return ``(index, uuid, compute_cap)`` rows from ``nvidia-smi`` (all physical GPUs)."""
     nvidia_smi = shutil.which("nvidia-smi")
     if not nvidia_smi:
-        return ""
+        return []
     try:
         proc = subprocess.run(
             [
                 nvidia_smi,
-                "--query-gpu=compute_cap",
+                "--query-gpu=index,uuid,compute_cap",
                 "--format=csv,noheader",
             ],
             capture_output=True,
@@ -635,13 +635,54 @@ def _detect_nvidia_compute_cap() -> str:
             **subprocess_run_text(),
         )
     except (OSError, subprocess.SubprocessError):
-        return ""
+        return []
     if proc.returncode != 0:
+        return []
+    rows: List[tuple[str, str, str]] = []
+    for line in (proc.stdout or "").strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        rows.append((parts[0], parts[1], parts[2]))
+    return rows
+
+
+def _select_nvidia_row_for_visible_device(
+    rows: List[tuple[str, str, str]],
+) -> tuple[str, str, str] | None:
+    """Pick the physical GPU that becomes CUDA ordinal 0 under ``CUDA_VISIBLE_DEVICES``."""
+    if not rows:
+        return None
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not visible:
+        return rows[0]
+    first = visible.split(",")[0].strip()
+    if not first:
+        return None
+    if first.isdigit():
+        for row in rows:
+            if row[0] == first:
+                return row
+        return None
+    needle = first.lower()
+    for row in rows:
+        uuid = row[1].lower()
+        if uuid == needle or uuid.endswith(needle) or needle in uuid:
+            return row
+    return None
+
+
+def _detect_nvidia_compute_cap() -> str:
+    """Return compute capability digits for the CUDA-visible GPU (ordinal 0).
+
+    Honors ``CUDA_VISIBLE_DEVICES``: ``nvidia-smi`` lists physical GPUs, so the
+    first CSV line is not always the device this process will open.
+    """
+    rows = _nvidia_smi_compute_cap_rows()
+    selected = _select_nvidia_row_for_visible_device(rows)
+    if selected is None:
         return ""
-    line = (proc.stdout or "").strip().splitlines()
-    if not line:
-        return ""
-    cc = line[0].strip().replace(".", "")
+    cc = selected[2].replace(".", "")
     digits = "".join(ch for ch in cc if ch.isdigit())
     return digits if digits else ""
 
@@ -689,7 +730,9 @@ def _mojo_target_accelerator_args(
         return ["--target-accelerator", target]
     if d in {"apple", "metal"}:
         return ["--target-accelerator", "apple-m"]
-    if d in {"nvidia", "cuda", "auto", ""}:
+    # ``auto`` / empty must not pin NVIDIA: Mojo ``select_device("auto")`` may
+    # open AMD/Apple/plugin after a failed CUDA DeviceContext probe.
+    if d in {"nvidia", "cuda"}:
         cc = _detect_nvidia_compute_cap()
         if cc:
             return ["--target-accelerator", f"nvidia:sm_{cc}"]

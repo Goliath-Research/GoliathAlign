@@ -282,10 +282,9 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
         "--target-accelerator",
         "nvidia:sm_80",
     ]
-    assert _mojo_target_accelerator_args("auto") == [
-        "--target-accelerator",
-        "nvidia:sm_80",
-    ]
+    # auto must not pin NVIDIA; Mojo select_device(auto) may open another backend.
+    assert _mojo_target_accelerator_args("auto") == []
+    assert _mojo_target_accelerator_args("") == []
 
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "amdgpu:gfx942")
     assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]
@@ -301,6 +300,33 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
         "--target-accelerator",
         "qualcomm:aic100",
     ]
+
+
+def test_detect_nvidia_compute_cap_respects_cuda_visible_devices(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from engine.fq2bam_meth import _detect_nvidia_compute_cap
+
+    rows = [
+        ("0", "GPU-aaa", "9.0"),
+        ("1", "GPU-bbb", "8.0"),
+        ("2", "GPU-ccc", "7.5"),
+    ]
+    monkeypatch.setattr("engine.fq2bam_meth._nvidia_smi_compute_cap_rows", lambda: rows)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert _detect_nvidia_compute_cap() == "90"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert _detect_nvidia_compute_cap() == "80"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    assert _detect_nvidia_compute_cap() == "75"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-bbb")
+    assert _detect_nvidia_compute_cap() == "80"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "9")
+    assert _detect_nvidia_compute_cap() == ""
 
 
 def test_should_use_wsl_rocm_sync(tmp_path: Path):

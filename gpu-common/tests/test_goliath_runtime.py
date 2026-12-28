@@ -71,6 +71,9 @@ def test_lc_ctype_posix_with_utf8_lang_is_ascii(monkeypatch: pytest.MonkeyPatch)
     assert locale_looks_ascii_only()
     bootstrap_cli_runtime()
     assert os.environ.get("LC_CTYPE") == "C.UTF-8"
+    assert os.environ.get("LANG") == "en_US.UTF-8"
+    # Unset LC_ALL must stay unset so LANG / other LC_* keep effect.
+    assert "LC_ALL" not in os.environ
 
 
 def test_apply_subprocess_env_upgrades_lc_all_c():
