@@ -282,6 +282,10 @@ def test_mojo_target_accelerator_args(monkeypatch: pytest.MonkeyPatch):
         "--target-accelerator",
         "nvidia:sm_80",
     ]
+    assert _mojo_target_accelerator_args("auto") == [
+        "--target-accelerator",
+        "nvidia:sm_80",
+    ]
 
     monkeypatch.setenv("METHYLGRAPHER_AMDGPU_ARCH", "amdgpu:gfx942")
     assert _mojo_target_accelerator_args("hip") == ["--target-accelerator", "amdgpu:gfx942"]

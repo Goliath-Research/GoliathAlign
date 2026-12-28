@@ -58,7 +58,30 @@ def test_bootstrap_sets_utf8_locale_when_posix(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("LANG", raising=False)
     assert locale_looks_ascii_only()
     bootstrap_cli_runtime()
+    assert os.environ.get("LC_ALL") == "C.UTF-8"
     assert os.environ.get("LANG") == "C.UTF-8"
+
+
+def test_lc_ctype_posix_with_utf8_lang_is_ascii(monkeypatch: pytest.MonkeyPatch):
+    from goliath_runtime import bootstrap_cli_runtime, locale_looks_ascii_only
+
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.setenv("LC_CTYPE", "POSIX")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    assert locale_looks_ascii_only()
+    bootstrap_cli_runtime()
+    assert os.environ.get("LC_CTYPE") == "C.UTF-8"
+
+
+def test_apply_subprocess_env_upgrades_lc_all_c():
+    from goliath_runtime import apply_subprocess_env_utf8
+
+    out = apply_subprocess_env_utf8(
+        {"PATH": "/usr/bin", "LC_ALL": "C", "LANG": "C", "LC_CTYPE": "POSIX"}
+    )
+    assert out["LC_ALL"] == "C.UTF-8"
+    assert out["LANG"] == "C.UTF-8"
+    assert out["LC_CTYPE"] == "C.UTF-8"
 
 
 def test_bootstrap_does_not_override_explicit_utf8_locale(monkeypatch: pytest.MonkeyPatch):

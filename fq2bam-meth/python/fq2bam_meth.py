@@ -33,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, Mapping, MutableMapping, NamedTuple, Optional
 
 def _load_goliath_runtime():
     try:
@@ -630,6 +630,7 @@ def _detect_nvidia_compute_cap() -> str:
                 "--format=csv,noheader",
             ],
             capture_output=True,
+            timeout=10,
             check=False,
             **subprocess_run_text(),
         )
@@ -688,11 +689,32 @@ def _mojo_target_accelerator_args(
         return ["--target-accelerator", target]
     if d in {"apple", "metal"}:
         return ["--target-accelerator", "apple-m"]
-    if d in {"nvidia", "cuda"}:
+    if d in {"nvidia", "cuda", "auto", ""}:
         cc = _detect_nvidia_compute_cap()
         if cc:
             return ["--target-accelerator", f"nvidia:sm_{cc}"]
     return []
+
+
+def _apply_accel_target_env(
+    env: Dict[str, str], tgt: str, device: str
+) -> None:
+    """Mirror ``--target-accelerator`` into Mojo banner env vars."""
+    if not tgt:
+        return
+    if not env.get("METHYLGRAPHER_TARGET_ACCELERATOR", "").strip():
+        env["METHYLGRAPHER_TARGET_ACCELERATOR"] = tgt
+    dev = str(device).strip().lower()
+    if dev in {"amd", "hip", "rocm"} and not env.get(
+        "METHYLGRAPHER_AMDGPU_ARCH", ""
+    ).strip():
+        env["METHYLGRAPHER_AMDGPU_ARCH"] = tgt
+    if tgt.startswith("nvidia:") and not env.get("METHYLGRAPHER_NVIDIA_SM", "").strip():
+        sm = tgt.split(":", 1)[1]
+        if sm.startswith("sm_"):
+            env["METHYLGRAPHER_NVIDIA_SM"] = sm[3:]
+        elif sm.isdigit():
+            env["METHYLGRAPHER_NVIDIA_SM"] = sm
 
 
 def _resolve_linear_mapper_bin(
@@ -879,22 +901,7 @@ def run_mojo_linear_map(
         if _should_use_wsl_rocm_sync(device) and not env.get("MODULAR_DEBUG"):
             env["MODULAR_DEBUG"] = "device-sync-mode"
         if len(accel_args) >= 2 and accel_args[0] == "--target-accelerator":
-            tgt = accel_args[1].strip()
-            if tgt and not env.get("METHYLGRAPHER_TARGET_ACCELERATOR", "").strip():
-                env["METHYLGRAPHER_TARGET_ACCELERATOR"] = tgt
-            if (
-                str(device).strip().lower() in {"amd", "hip", "rocm"}
-                and not env.get("METHYLGRAPHER_AMDGPU_ARCH", "").strip()
-            ):
-                env["METHYLGRAPHER_AMDGPU_ARCH"] = tgt
-            if str(device).strip().lower() in {"nvidia", "cuda"}:
-                sm = tgt
-                if sm.startswith("nvidia:"):
-                    sm = sm.split(":", 1)[1]
-                if sm.startswith("sm_"):
-                    env.setdefault("METHYLGRAPHER_NVIDIA_SM", sm[3:])
-                elif sm.isdigit():
-                    env.setdefault("METHYLGRAPHER_NVIDIA_SM", sm)
+            _apply_accel_target_env(env, accel_args[1].strip(), device)
         eng = resolve_linear_engine()
         if str(device).lower() in {"cpu", "host"} and eng == "fm":
             eng = "parity"

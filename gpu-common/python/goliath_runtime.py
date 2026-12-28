@@ -21,6 +21,7 @@ from typing import Any, IO, Mapping, MutableMapping
 
 TEXT_ENCODING = "utf-8"
 TEXT_ERRORS = "replace"
+_UTF8_C_LOCALE = "C.UTF-8"
 
 
 def subprocess_text_kwargs() -> dict[str, Any]:
@@ -37,22 +38,48 @@ def subprocess_run_text(text: bool = True, **extra: Any) -> dict[str, Any]:
     return out
 
 
-def locale_looks_ascii_only() -> bool:
-    """True when the C locale would make subprocess ``text=True`` use ASCII."""
-    for key in ("LC_ALL", "LANG", "LC_CTYPE"):
-        val = os.environ.get(key, "").strip()
-        if not val:
-            continue
-        low = val.lower()
-        if low in {"c", "posix"}:
+def _locale_token_ascii_only(value: str) -> bool:
+    low = value.strip().lower()
+    return low in {"", "c", "posix"}
+
+
+def _locale_token_utf8(value: str) -> bool:
+    low = value.strip().lower()
+    return low.endswith(".utf-8") or low.endswith(".utf8")
+
+
+def effective_charset_locale(env: Mapping[str, str] | None = None) -> str:
+    """Return the charset locale name (POSIX: ``LC_ALL``, then ``LC_CTYPE``, then ``LANG``)."""
+    source = os.environ if env is None else env
+    for key in ("LC_ALL", "LC_CTYPE", "LANG"):
+        val = source.get(key, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def locale_looks_ascii_only(env: Mapping[str, str] | None = None) -> bool:
+    """True when the effective character locale is ASCII / POSIX."""
+    val = effective_charset_locale(env)
+    if val:
+        if _locale_token_ascii_only(val):
             return True
-        if low.endswith(".utf-8") or low.endswith(".utf8"):
+        if _locale_token_utf8(val):
             return False
     try:
         enc = locale.getpreferredencoding(False).lower()
     except Exception:
         return True
     return enc in {"ascii", "ansi_x3.4-1968"}
+
+
+def _upgrade_ascii_locale_in_place(target: MutableMapping[str, str]) -> None:
+    """Replace ``C`` / ``POSIX`` charset locale variables with ``C.UTF-8``."""
+    for key in ("LC_ALL", "LC_CTYPE", "LANG"):
+        if _locale_token_ascii_only(target.get(key, "")):
+            target[key] = _UTF8_C_LOCALE
+    if _locale_token_ascii_only(target.get("LC_MESSAGES", "")):
+        target["LC_MESSAGES"] = "C"
 
 
 def configure_stdio_utf8() -> None:
@@ -70,28 +97,17 @@ def configure_stdio_utf8() -> None:
 
 
 def bootstrap_cli_runtime(*, force: bool = False) -> None:
-    """One-shot CLI startup: UTF-8 stdio and best-effort C locale for children.
-
-    Sets ``LANG`` / ``LC_CTYPE`` in-process only when the environment is bare
-    ASCII/POSIX so forked tools see a UTF-8 locale.  Does not override a
-    non-ASCII locale the operator already set.
-    """
+    """One-shot CLI startup: UTF-8 stdio and UTF-8 charset locale for children."""
     configure_stdio_utf8()
     if force or locale_looks_ascii_only():
-        for key in ("LANG", "LC_CTYPE"):
-            cur = os.environ.get(key, "").strip()
-            if cur.lower() in {"", "c", "posix"}:
-                os.environ.setdefault(key, "C.UTF-8")
-        os.environ.setdefault("LC_MESSAGES", "C")
+        _upgrade_ascii_locale_in_place(os.environ)
 
 
 def apply_subprocess_env_utf8(env: Mapping[str, str] | None) -> MutableMapping[str, str]:
     """Return a copy of ``env`` with UTF-8-friendly locale defaults."""
     out: MutableMapping[str, str] = dict(env if env is not None else os.environ)
-    for key in ("LANG", "LC_CTYPE"):
-        cur = out.get(key, "").strip()
-        if cur.lower() in {"", "c", "posix"}:
-            out.setdefault(key, "C.UTF-8")
+    if locale_looks_ascii_only(out):
+        _upgrade_ascii_locale_in_place(out)
     return out
 
 
