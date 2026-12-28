@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     # Star-import skips leading underscores; callers also use these helpers.
     from fq2bam_meth import *  # noqa: F403
     from fq2bam_meth import (
+        _detect_nvidia_compute_cap,
         _mojo_target_accelerator_args,
         _parse_flagstat,
         _parse_samtools_stats,

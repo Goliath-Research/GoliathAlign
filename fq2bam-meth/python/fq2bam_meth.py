@@ -796,7 +796,7 @@ def _mojo_target_accelerator_args(
 
 
 def _apply_accel_target_env(
-    env: Dict[str, str], tgt: str, device: str
+    env: MutableMapping[str, str], tgt: str, device: str
 ) -> None:
     """Mirror ``--target-accelerator`` into Mojo banner env vars."""
     if not tgt:
