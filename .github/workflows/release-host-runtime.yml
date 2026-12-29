@@ -115,8 +115,8 @@ jobs:
           shopt -s nullglob
           FILES=("${{ runner.temp }}"/assets/goliath-align-host-linux-*-resolute.tar.gz)
           test "${#FILES[@]}" -gt 0
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" --title "GoliathAlign ${VER}" --generate-notes "${FILES[@]}"
+            gh release create "$TAG" --title "GoliathAlign ${VER}" --generate-notes --repo "$GITHUB_REPOSITORY" "${FILES[@]}"
           fi
