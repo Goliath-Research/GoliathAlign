@@ -89,7 +89,7 @@ jobs:
             ubuntu:26.04 bash /probe.sh
 
       - name: Upload runtime artifact (${{ matrix.arch }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: goliath-align-host-linux-${{ matrix.arch }}-resolute
           path: ${{ runner.temp }}/goliath-align-host-linux-${{ matrix.arch }}-resolute.tar.gz
@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - name: Download runtime artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: goliath-align-host-linux-*-resolute
           merge-multiple: true
