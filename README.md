@@ -16,7 +16,7 @@ The Mojo bioinformatics ecosystem includes strong low-level kernels and building
 
 - Reference-scale FM-index directional bisulfite alignment (`C→T` / `G→A`) in `MojoFq2bamMeth`
 - Paired-end mate rescue, calibrated `MAPQ`, true `I`/`D` CIGAR operations, and unconverted `NM` tags
-- GPU coordinate sorting, mate-consistent duplicate marking, and pure-Mojo parallel BGZF BAM emission (`0` errors under `GATK 4.6.1.0 ValidateSamFile STRICT` across all 3 A100 benchmarks on `f9c7c46`; `249c2ff` prebuilt AOT `x86-64-v3` container ran with zero host compile on non-AVX-512 EPYC 7763 in `94.0 s` vs. Clara `158.8 s` on simulated GRCh38 WGBS)
+- GPU coordinate sorting, mate-consistent duplicate marking, WGBS-gated pairing/rescue (`-library_protocol wgbs`), pure-Mojo parallel `libdeflate` BGZF BAM emission (`zlib` fallback), and GIL-free Mojo k-way BAM merging (`0` errors under `GATK 4.6.1.0 STRICT` across all 3 A100 benchmarks on `f9c7c46`; `249c2ff` prebuilt AOT `x86-64-v3` container ran with zero host compile on non-AVX-512 EPYC 7763 in `94.0 s` vs. Clara `158.8 s` on simulated GRCh38 WGBS; local AMD `gfx1150` validation with `5e56bb0` + WGBS/libdeflate/Mojo-merge earned `0` errors under `GATK 4.7.0.0 STRICT` across all 3 benchmarks, simulated CpG β RMSE `0.0776` matching Clara `0.0773`, `MAPQ 60` error `0.266%`, and cross-chr mates `20 / 13` sim / `79,428` full 53.3M)
 - Pangenome graph mapping and methylation calling (`MojoGiraffe` / `Align` / `MethylCall`)
 - Nanopore long-read alignment and bacterial RM-motif profiling (`MojoLongReadAlign` / `MojoMotifProfile`)
 - Cross-vendor validation across CPU, NVIDIA CUDA (`sm_80`), and AMD ROCm/HIP (`gfx1150`) under MIT licensing
@@ -98,7 +98,7 @@ The mapper writes:
 
 | Output | Contents |
 |--------|----------|
-| `-out_bam` | BAM. The default `fm` engine writes coordinate-sorted, duplicate-marked BGZF directly in Mojo (`linear_bgzf.mojo`; switchable via `-bam_writer mojo|python`) and then runs `samtools index` (`.bai`). `parity`, `speed`, and `bwa` run `samtools fixmate`, `sort`, and `markdup` first. |
+| `-out_bam` | BAM. The default `fm` engine writes coordinate-sorted, duplicate-marked BGZF directly in Mojo (`linear_bgzf.mojo`, `libdeflate` with automatic `zlib` fallback; tiled runs merge via GIL-free `linear_bam_merge.mojo`; switchable via `-bam_writer mojo|python`) and then runs `samtools index` (`.bai`). `parity`, `speed`, and `bwa` run `samtools fixmate`, `sort`, and `markdup` first. |
 | `-out_bam` parent `/ <sample_id>.json` | Parabricks-shaped metrics (`engine` is `mojo_fq2bam_meth`) |
 | `-out_qc_dir/alignment_summary.json` | `flagstat`, `samtools stats`, and the mapper name |
 | `-out_qc_dir/<sample_id>.json` | Copy of the metrics JSON |
@@ -106,7 +106,7 @@ The mapper writes:
 
 `METHYLGRAPHER_LINEAR_ENGINE` selects the Mojo mapper: `fm` (default; BWA `.bwt` / `.sa` / `.pac` on the converted reference), `parity` (frozen k-mer pack), or `speed` (k-mer consensus). `METHYLGRAPHER_LINEAR_MAPPER=bwa` forces BWA-MEM on CPU. If the Mojo mapper fails, the orchestrator falls back to BWA-MEM unless `METHYLGRAPHER_GPU_REQUIRE` is `1`, `true`, `yes`, or `on`.
 
-Set `METHYLGRAPHER_WRITE_METH_TAGS=1` to add `XM:Z` and `XG:Z` tags after alignment. Details: [`fq2bam-meth/docs/LINEAR_FQ2BAM_SPEC.md`](fq2bam-meth/docs/LINEAR_FQ2BAM_SPEC.md), [`fq2bam-meth/docs/LINEAR_ENGINES.md`](fq2bam-meth/docs/LINEAR_ENGINES.md).
+Set `-library_protocol wgbs` (or `METHYLGRAPHER_LIBRARY_PROTOCOL=wgbs`) to enable WGBS bisulfite-specific paired-end rescue while leaving EM-seq/enzymatic methylation protocols untouched. Set `METHYLGRAPHER_WRITE_METH_TAGS=1` to add `XM:Z` and `XG:Z` tags after alignment. Details: [`fq2bam-meth/docs/LINEAR_FQ2BAM_SPEC.md`](fq2bam-meth/docs/LINEAR_FQ2BAM_SPEC.md), [`fq2bam-meth/docs/LINEAR_ENGINES.md`](fq2bam-meth/docs/LINEAR_ENGINES.md).
 
 A paired-end fixture lives at `fq2bam-meth/tests/data/fq2bam_fixture/`. Concordance against a Clara `fq2bam_meth` BAM is `fq2bam-meth/scripts/parity_linear_parabricks_vs_mojo.sh` (default gates: mapped-rate absolute delta ≤ 0.02, primary-contig idxstats Spearman ≥ 0.95).
 

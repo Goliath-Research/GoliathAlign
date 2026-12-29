@@ -86,6 +86,7 @@ def main() raises:
     var writer = MojoBamWriter(
         bam_path, sq_names, sq_lens, sort_order="coordinate", level=1
     )
+    var backend = writer.backend_name()
     # Write in mixed slice sizes (spanning partial-buffer and full-block paths).
     var p_base = Int(recs.unsafe_ptr())
     writer.write_raw(p_base, 12345)
@@ -161,7 +162,9 @@ def main() raises:
             raise Error("samtools view count expected 3500 got " + String(cnt))
 
     print(
-        "OK linear_bgzf blocks=",
+        "OK linear_bgzf backend=",
+        backend,
+        " blocks=",
         n_blocks,
         " decomp_bytes=",
         decomp_len,

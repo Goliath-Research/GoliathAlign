@@ -1,8 +1,9 @@
 # Native 100% Mojo parallel BGZF writer & BAM v1 serializer (no Python/samtools).
 #
-# Uses libz (`compress2` + `crc32`) via `OwnedDLHandle` and compresses staged
-# 65,280-byte BGZF chunks in parallel with `max.algorithm.parallelize`, then
-# streams blocks in exact order via C `fopen`/`fwrite`/`fclose`.
+# Prefers libdeflate (`libdeflate.so.0`) via `OwnedDLHandle` and falls back cleanly
+# to libz (`compress2` + `crc32`). Compresses staged 65,280-byte BGZF chunks in
+# parallel with `max.algorithm.parallelize` (one compressor/scratch per worker),
+# then streams blocks in exact order via C `fopen`/`fwrite`/`fclose`.
 
 from max.algorithm import parallelize
 from std.collections import List, Optional
@@ -15,6 +16,8 @@ from align_errors import AlignIoError
 comptime BGZF_MAX_BLOCK = 65280
 # Worst-case compress2 output on 65,280 incompressible bytes + header/trailer headroom.
 comptime _ZBUF_CAP = 66560
+# Max raw deflate payload bytes so BGZF BSIZE = 25 + raw_len <= 65535.
+comptime _BGZF_MAX_RAW = 65510
 
 
 @always_inline
@@ -96,17 +99,85 @@ def _c_fclose(fp: Int, path: String) raises:
         raise AlignIoError("fclose", path, "fclose returned " + String(rc)).to_error()
 
 
+def _try_open_libdeflate() -> Optional[OwnedDLHandle]:
+    var req = String(getenv("METHYLGRAPHER_BGZF_BACKEND", "").strip()).lower()
+    if req == "zlib" or req == "libz":
+        return None
+    try:
+        return OwnedDLHandle("libdeflate.so.0")
+    except:
+        pass
+    try:
+        return OwnedDLHandle("libdeflate.so")
+    except:
+        pass
+    try:
+        return OwnedDLHandle("libdeflate.dylib")
+    except:
+        pass
+    return None
+
+
+def _write_bgzf_header(mut out_block: List[UInt8], bsize: Int):
+    # RFC 1952 + BGZF BC subfield (18 bytes).
+    out_block[0] = UInt8(31)
+    out_block[1] = UInt8(139)
+    out_block[2] = UInt8(8)
+    out_block[3] = UInt8(4)
+    out_block[8] = UInt8(0)
+    out_block[9] = UInt8(255)
+    out_block[10] = UInt8(6)
+    out_block[11] = UInt8(0)
+    out_block[12] = UInt8(66)  # 'B'
+    out_block[13] = UInt8(67)  # 'C'
+    out_block[14] = UInt8(2)
+    out_block[15] = UInt8(0)
+    _put_u16_le(out_block, 16, UInt16(bsize))
+
+
+def _compress_bgzf_chunk_libdeflate(
+    src: Pointer[UInt8, ImmAnyOrigin],
+    src_len: Int,
+    mut out_block: List[UInt8],
+    comp: Int,
+    deflate_fn: _DLCallable[UInt64, _],
+    crc32_fn: _DLCallable[UInt32, _],
+) raises:
+    """Wrap one chunk (<= 65280 bytes) into a complete BGZF member via libdeflate."""
+    out_block = List[UInt8](length=18 + _BGZF_MAX_RAW + 8, fill=UInt8(0))
+    var raw_len = Int(
+        deflate_fn(
+            comp,
+            Int(src),
+            UInt64(src_len),
+            Int(out_block.unsafe_ptr()) + 18,
+            UInt64(_BGZF_MAX_RAW),
+        )
+    )
+    if raw_len <= 0:
+        raise Error("libdeflate_deflate_compress failed or overflowed BGZF block")
+    var bsize = 25 + raw_len
+    if bsize > 65535:
+        raise Error("BGZF block BSIZE overflow: " + String(bsize))
+    var crc = UInt64(crc32_fn(UInt32(0), Int(src), UInt64(src_len)))
+    out_block.resize(18 + raw_len + 8, UInt8(0))
+    _write_bgzf_header(out_block, bsize)
+    _put_u32_le(out_block, 18 + raw_len, UInt32(crc & 0xFFFFFFFF))
+    _put_u32_le(out_block, 22 + raw_len, UInt32(src_len & 0xFFFFFFFF))
+
+
 def _compress_bgzf_chunk(
     src: Pointer[UInt8, ImmAnyOrigin],
     src_len: Int,
     mut out_block: List[UInt8],
+    mut zbuf: List[UInt8],
+    mut zlen: List[UInt64],
     compress2: _DLCallable[c_int, _],
     crc32_fn: _DLCallable[UInt64, _],
     level: Int,
 ) raises:
-    """Wrap one chunk (<= 65280 bytes) into a complete BGZF member."""
-    var zbuf = List[UInt8](length=_ZBUF_CAP, fill=UInt8(0))
-    var zlen = List[UInt64](length=1, fill=UInt64(_ZBUF_CAP))
+    """Wrap one chunk (<= 65280 bytes) into a complete BGZF member via libz."""
+    zlen[0] = UInt64(_ZBUF_CAP)
     var rc = Int(
         compress2(
             Int(zbuf.unsafe_ptr()),
@@ -130,20 +201,7 @@ def _compress_bgzf_chunk(
 
     var blk_len = 18 + raw_len + 8
     out_block = List[UInt8](length=blk_len, fill=UInt8(0))
-    # RFC 1952 + BGZF BC subfield (18 bytes).
-    out_block[0] = UInt8(31)
-    out_block[1] = UInt8(139)
-    out_block[2] = UInt8(8)
-    out_block[3] = UInt8(4)
-    out_block[8] = UInt8(0)
-    out_block[9] = UInt8(255)
-    out_block[10] = UInt8(6)
-    out_block[11] = UInt8(0)
-    out_block[12] = UInt8(66)  # 'B'
-    out_block[13] = UInt8(67)  # 'C'
-    out_block[14] = UInt8(2)
-    out_block[15] = UInt8(0)
-    _put_u16_le(out_block, 16, UInt16(bsize))
+    _write_bgzf_header(out_block, bsize)
     if raw_len > 0:
         unsafe_memcpy(
             dest=Pointer[UInt8, MutAnyOrigin](
@@ -154,10 +212,123 @@ def _compress_bgzf_chunk(
             ),
             count=raw_len,
         )
-    _ = zbuf^
-    _ = zlen^
     _put_u32_le(out_block, 18 + raw_len, UInt32(crc & 0xFFFFFFFF))
     _put_u32_le(out_block, 22 + raw_len, UInt32(src_len & 0xFFFFFFFF))
+
+
+def _flush_pending_libdeflate(
+    ld_ref: OwnedDLHandle,
+    pending: List[List[UInt8]],
+    mut compressed: List[List[UInt8]],
+    mut errs: List[String],
+    lvl: Int,
+    n_workers: Int,
+) raises:
+    var m = len(pending)
+    var alloc_fn = ld_ref.get_function[Int]("libdeflate_alloc_compressor")
+    var free_fn = ld_ref.get_function[NoneType]("libdeflate_free_compressor")
+    var defl_fn = ld_ref.get_function[UInt64]("libdeflate_deflate_compress")
+    var crc_fn = ld_ref.get_function[UInt32]("libdeflate_crc32")
+
+    def ld_worker(wid: Int) {
+        imm m,
+        imm n_workers,
+        imm pending,
+        imm alloc_fn,
+        imm free_fn,
+        imm defl_fn,
+        imm crc_fn,
+        imm lvl,
+        mut compressed,
+        mut errs,
+    }:
+        var lo = (wid * m) // n_workers
+        var hi = ((wid + 1) * m) // n_workers
+        if lo >= hi:
+            return
+        var comp = alloc_fn(c_int(lvl))
+        if comp == 0:
+            errs[lo] = String("libdeflate_alloc_compressor returned NULL")
+            return
+        var idx = lo
+        while idx < hi:
+            try:
+                ref ch = pending[idx]
+                _compress_bgzf_chunk_libdeflate(
+                    Pointer[UInt8, ImmAnyOrigin](
+                        unsafe_from_address=Int(ch.unsafe_ptr())
+                    ),
+                    len(ch),
+                    compressed[idx],
+                    comp,
+                    defl_fn,
+                    crc_fn,
+                )
+            except e:
+                errs[idx] = String(e)
+            idx += 1
+        _ = free_fn(comp)
+
+    if n_workers == 1:
+        ld_worker(0)
+    else:
+        parallelize(ld_worker, n_workers, n_workers)
+
+
+def _flush_pending_zlib(
+    zlib_ref: OwnedDLHandle,
+    pending: List[List[UInt8]],
+    mut compressed: List[List[UInt8]],
+    mut errs: List[String],
+    lvl: Int,
+    n_workers: Int,
+) raises:
+    var m = len(pending)
+    var compress2 = zlib_ref.get_function[c_int]("compress2")
+    var crc32_fn = zlib_ref.get_function[UInt64]("crc32")
+
+    def z_worker(wid: Int) {
+        imm m,
+        imm n_workers,
+        imm pending,
+        imm compress2,
+        imm crc32_fn,
+        imm lvl,
+        mut compressed,
+        mut errs,
+    }:
+        var lo = (wid * m) // n_workers
+        var hi = ((wid + 1) * m) // n_workers
+        if lo >= hi:
+            return
+        var zbuf = List[UInt8](length=_ZBUF_CAP, fill=UInt8(0))
+        var zlen = List[UInt64](length=1, fill=UInt64(_ZBUF_CAP))
+        var idx = lo
+        while idx < hi:
+            try:
+                ref ch = pending[idx]
+                _compress_bgzf_chunk(
+                    Pointer[UInt8, ImmAnyOrigin](
+                        unsafe_from_address=Int(ch.unsafe_ptr())
+                    ),
+                    len(ch),
+                    compressed[idx],
+                    zbuf,
+                    zlen,
+                    compress2,
+                    crc32_fn,
+                    lvl,
+                )
+            except e:
+                errs[idx] = String(e)
+            idx += 1
+        _ = zbuf^
+        _ = zlen^
+
+    if n_workers == 1:
+        z_worker(0)
+    else:
+        parallelize(z_worker, n_workers, n_workers)
 
 
 def _bgzf_eof_block() -> List[UInt8]:
@@ -194,6 +365,8 @@ struct MojoBamWriter(Movable):
     var threads: Int
     var batch_limit: Int
     var closed: Bool
+    var backend: String
+    var libdeflate: Optional[OwnedDLHandle]
     var zlib: Optional[OwnedDLHandle]
     var buf: List[UInt8]
     var pending: List[List[UInt8]]
@@ -205,9 +378,14 @@ struct MojoBamWriter(Movable):
         self.threads = 1
         self.batch_limit = 16
         self.closed = True
+        self.backend = String("none")
+        self.libdeflate = None
         self.zlib = None
         self.buf = List[UInt8]()
         self.pending = List[List[UInt8]]()
+
+    def backend_name(self) -> String:
+        return self.backend
 
     def __init__(
         out self,
@@ -250,7 +428,15 @@ struct MojoBamWriter(Movable):
         if lim > 128:
             lim = 128
 
-        self.zlib = _open_zlib()
+        var ld = _try_open_libdeflate()
+        if ld:
+            self.libdeflate = ld^
+            self.zlib = None
+            self.backend = String("libdeflate")
+        else:
+            self.libdeflate = None
+            self.zlib = _open_zlib()
+            self.backend = String("zlib")
         self.fp = _c_fopen_wb(path)
         self.path = path
         self.level = lvl
@@ -307,68 +493,36 @@ struct MojoBamWriter(Movable):
         var m = len(self.pending)
         if m == 0:
             return
-        ref zlib_ref = self.zlib.value()
-        var compress2 = zlib_ref.get_function[c_int]("compress2")
-        var crc32_fn = zlib_ref.get_function[UInt64]("crc32")
         var compressed = List[List[UInt8]]()
         var errs = List[String]()
         for _ in range(m):
             compressed.append(List[UInt8]())
             errs.append(String(""))
-        if m == 1:
-            ref ch = self.pending[0]
-            _compress_bgzf_chunk(
-                Pointer[UInt8, ImmAnyOrigin](
-                    unsafe_from_address=Int(ch.unsafe_ptr())
-                ),
-                len(ch),
-                compressed[0],
-                compress2,
-                crc32_fn,
-                self.level,
+        var n_workers = m if m < self.threads else self.threads
+        var lvl = self.level
+
+        if self.libdeflate:
+            _flush_pending_libdeflate(
+                self.libdeflate.value(),
+                self.pending,
+                compressed,
+                errs,
+                lvl,
+                n_workers,
             )
         else:
-            var pend_addr = Int(Pointer(to=self.pending))
-            var c2_addr = Int(Pointer(to=compress2))
-            var crc_addr = Int(Pointer(to=crc32_fn))
-            var lvl = self.level
+            _flush_pending_zlib(
+                self.zlib.value(),
+                self.pending,
+                compressed,
+                errs,
+                lvl,
+                n_workers,
+            )
 
-            def compress_worker(idx: Int) {
-                imm pend_addr,
-                imm c2_addr,
-                imm crc_addr,
-                imm lvl,
-                mut compressed,
-                mut errs,
-            }:
-                try:
-                    var pp = Pointer[List[List[UInt8]], ImmAnyOrigin](
-                        unsafe_from_address=pend_addr
-                    )
-                    var c2p = Pointer[
-                        _DLCallable[c_int, origin_of(zlib_ref)], ImmAnyOrigin
-                    ](unsafe_from_address=c2_addr)
-                    var crcp = Pointer[
-                        _DLCallable[UInt64, origin_of(zlib_ref)], ImmAnyOrigin
-                    ](unsafe_from_address=crc_addr)
-                    ref ch = pp[][idx]
-                    _compress_bgzf_chunk(
-                        Pointer[UInt8, ImmAnyOrigin](
-                            unsafe_from_address=Int(ch.unsafe_ptr())
-                        ),
-                        len(ch),
-                        compressed[idx],
-                        c2p[],
-                        crcp[],
-                        lvl,
-                    )
-                except e:
-                    errs[idx] = String(e)
-
-            parallelize(compress_worker, m, self.threads)
-            for idx in range(m):
-                if errs[idx].byte_length() > 0:
-                    raise Error(errs[idx])
+        for idx in range(m):
+            if errs[idx].byte_length() > 0:
+                raise Error(errs[idx])
         for idx in range(m):
             ref blk = compressed[idx]
             _c_fwrite_all(

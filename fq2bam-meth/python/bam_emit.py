@@ -1034,6 +1034,9 @@ class BamRunStore:
     def n_runs(self) -> int:
         return self._n
 
+    def runs_dir(self) -> str:
+        return str(self._dir)
+
     def open_raw_writer(self) -> _RawRunWriter:
         bam = self._dir / f"run_{self._n:06d}.bam.bin"
         return _RawRunWriter(str(bam))

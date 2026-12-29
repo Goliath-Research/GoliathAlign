@@ -194,3 +194,23 @@ Baseline GH200 (`97,871 MiB` HBM, Grace aarch64) numbers come from [`LINEAR_ENGI
 3. **CLI / JSON config & automatic hardware detection — *core CLI + auto-detect done*:**
    - *Done:* `-config` JSON and first-class CLI flags (`-engine`, `-arena_dir`, `-sort_tile`, `-sort_cap`, `--write-meth-tags`, `--no-markdup`) in `fq2bam_meth.py` (`effb173`, verified with zero `METHYLGRAPHER_*` env vars); automatic `rocminfo` `gfx*` detection (`088151b`/`d84b670`); platform-neutral `intel`/`x86_64`/`auto` + Mojo CPU priority (`73f336c`/`6446395`); `dragonfly` MAX plugin candidate (`03ddaf3`).
    - *Pending:* Removing internal Python→Mojo env-var bridging inside `run_mojo_linear_map()` once `linear_mapper.mojo` and `GoliathOmics` callers pass the same fields directly as CLI/JSON parameters.
+
+---
+
+## 2026-12-28 Validation (`5e56bb0` + WGBS-Gated Rescue + `libdeflate` BGZF + Mojo k-way Merge)
+
+Validated locally on the same AMD Radeon 890M (`gfx1150`, ROCm/HIP via WSL2 `/dev/dxg`) across all three benchmarks. **Note:** These are local AMD `gfx1150` accuracy, compliance, and native-merge validations — NVIDIA A100 wall-clock confirmation awaits production `goliath-gateway` + Neon execution (do not compare `gfx1150` wall times directly to A100).
+
+### Summary Table
+
+| Benchmark | Commit / Mode | Key Metrics | Cross-Chr (all / `MAPQ>=5`) | `NM` Exact | `GATK 4.7.0.0 STRICT` | Timing (`gfx1150`) |
+| --- | --- | --- | --- | ---: | --- | --- |
+| Full `parabricks_sample` (`53,317,838` reads) | `5e56bb0` (`oneshot` + SSD `BamArena`) | Mapped `53,054,668` (`99.51%`), proper pair `52,716,736` (`98.87%`), dups `11,336,541` (`mate_key_mismatch=0`, `mates_flagged_1=167,427`, `mates_flagged_2=5,584,557`), `MAPQ 60=49,310,051` (`-0.59%` vs. Clara), `indel_cigar_rate=2.54%` | **`79,428 / 56,775`** (`-19.6% / -18.0%` vs. `249c2ff`; `-39.1% / -42.6%` vs. `f9c7c46`) | **`100%`** | **`rc=0`: No errors found** | wall `2,297.18 s` (`map=2,126.0 s`, `sort=60.9 s`, `gather_bgzf=504.5 s`) |
+| Simulated GRCh38 WGBS (`100k` pairs) | `-library_protocol wgbs` (`wgbs_mode=1`, `libdeflate`, `oneshot` / forced `tile-merge`) | Mapped `95.05%`, proper pair `94.96%`, exact/`<=5 bp` recall `89.79%`/`93.14%`, `<=5 bp` prec `98.00%`, `MAPQ 60` err **`0.266%`** (`471/177,065` vs. Clara `1.629%`), CpG β RMSE **`0.0776`** (`r=0.9767`, `bias=+0.00018`, `chr13=0.0908` vs. Clara `0.0773`), indel op **`0.9265`**, adapter clip `0.9117`, dup F1 `0.7021` (`mate_inconsistent_pairs=0`) | **`20 / 13`** (`-41% / -38%` vs. `5e56bb0` `34 / 21`; `-60% / -62%` vs. `249c2ff` `50 / 34`) | **`100%`** | **`rc=0`: No errors found** | `tile-merge` (`tile=65536`, `runs=4`, `dups=19,080`): `map=45.33 s`, `sort=7.70 s`, **`gather_bgzf=0.076 s`** (`9.14×` faster than Python merge `0.697 s`) |
+| Real WGBS `SRR28293403` (`4,000,000` reads) | `-library_protocol wgbs` (`wgbs_mode=1`, `libdeflate`, auto `oneshot`) | Mapped `3,927,148` (`98.18%`), proper pair **`3,809,716` (`95.24%`)**, dups `304,957` (`mate_key_mismatch=0`), `MAPQ 60=2,761,733`, `indel_cigar_rate=4.73%` | **`90,708 / 41,094`** (`-12.4% / -15.2%` vs. `249c2ff`; `-25.6% / -38.3%` vs. `f9c7c46`) | **`100%`** | **`rc=0`: No errors found** | `map=402.37 s`, `sort=10.12 s`, `gather_bgzf=4.72 s` |
+
+### Key Implementation Changes Verified
+- **WGBS-gated rescue (`-library_protocol wgbs`):** `_is_wgbs_protocol()` enables bisulfite-specific pairing/rescue strictly for WGBS/bisulfite libraries (`wgbs_mode=1`) and leaves EM-seq, enzymatic methylation, TAPS, WGS, and untyped runs unchanged (`wgbs_mode=0`).
+- **Pure-Mojo parallel `libdeflate` BGZF (`fq2bam-meth/src/linear_bgzf.mojo`):** Dynamically loads `libdeflate.so.0` with automatic `zlib` fallback (`METHYLGRAPHER_BGZF_BACKEND=zlib` forces fallback). Isolated unit benchmark (`test_linear_bgzf.mojo`): `libdeflate` **`0.64 ms`** vs. `zlib` **`1.69 ms`** (**`2.6×` faster**).
+- **GIL-free pure-Mojo k-way BAM merge (`fq2bam-meth/src/linear_bam_merge.mojo`):** Zero-copy POSIX `mmap` of `.keys` (`MJRN\x01\x00\x00\x00`) with flat-array PE duplicate reconciliation streaming directly into `MojoBamWriter`. Unit parity test (`test_linear_bam_merge.mojo`): `dups=3 exact_parity=true`. Live forced `tile-merge` (`tile=65536`, `runs=4`, `bgzf=libdeflate`, `dups_marked=19,080`) reduced `gather_bgzf_s` from `0.697 s` (Python merge) to **`0.076 s`** (**`9.14×` faster**) with `0` `GATK 4.7.0.0 STRICT` errors.
+- **Note on A100 validation:** Full A100 wall-clock confirmation for `5e56bb0` and this commit is deferred until real execution via `goliath-gateway` connected to the Neon database.

@@ -36,6 +36,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, MutableMapping, NamedTuple, Optional
 
 def _load_goliath_runtime():
+    _gpu_common_py = str(Path(__file__).resolve().parents[2] / "gpu-common" / "python")
+    if Path(_gpu_common_py).is_dir() and _gpu_common_py not in sys.path:
+        sys.path.insert(0, _gpu_common_py)
     try:
         from goliath_runtime import (
             apply_subprocess_env_utf8,
@@ -88,7 +91,12 @@ except ImportError:
         return out
 
     def popen_utf8(args, **kwargs):  # type: ignore[no-redef]
-        return subprocess.Popen(list(args), **kwargs)
+        kw = dict(kwargs)
+        if kw.get("stdout") == subprocess.PIPE or kw.get("stderr") == subprocess.PIPE:
+            kw.setdefault("text", True)
+            kw.setdefault("encoding", "utf-8")
+            kw.setdefault("errors", "replace")
+        return subprocess.Popen(list(args), **kw)
 
     def bootstrap_cli_runtime(**_kw):  # type: ignore[no-redef]
         pass
@@ -904,6 +912,7 @@ def run_mojo_linear_map(
     target_accelerator: Optional[str] = None,
     bam_writer: str = "mojo",
     use_aot: bool = True,
+    library_protocol: Optional[str] = None,
 ) -> None:
     """Run the Mojo mapper.
 
@@ -1005,6 +1014,16 @@ def run_mojo_linear_map(
         if str(device).lower() in {"cpu", "host"} and eng == "fm":
             eng = "parity"
         env["METHYLGRAPHER_LINEAR_ENGINE"] = eng
+        proto = (
+            str(library_protocol).strip().lower()
+            if library_protocol is not None
+            else str(env.get("METHYLGRAPHER_LIBRARY_PROTOCOL", "")).strip().lower()
+        )
+        if proto:
+            env["METHYLGRAPHER_LIBRARY_PROTOCOL"] = proto
+            handle.write(f"LIBRARY_PROTOCOL: {proto}\n")
+        else:
+            env.pop("METHYLGRAPHER_LIBRARY_PROTOCOL", None)
         py = str(root / "fq2bam-meth" / "python")
         env["PYTHONPATH"] = py + os.pathsep + env.get("PYTHONPATH", "")
         if eng == "fm":
@@ -1128,6 +1147,7 @@ def run_mojo_fq2bam_meth(
     target_accelerator: Optional[str] = None,
     bam_writer: str = "mojo",
     use_aot: bool = True,
+    library_protocol: Optional[str] = None,
 ) -> Dict[str, str]:
     samtools = shutil.which("samtools")
     if not samtools:
@@ -1212,6 +1232,7 @@ def run_mojo_fq2bam_meth(
                 target_accelerator=target_accelerator,
                 bam_writer=bam_writer,
                 use_aot=use_aot,
+                library_protocol=library_protocol,
             )
         except Exception as exc:
             if _gpu_require():
@@ -1410,6 +1431,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("-sort_cap", type=int, default=None)
     p.add_argument("--write-meth-tags", action="store_true", default=None)
     p.add_argument("--no-markdup", action="store_true", default=None)
+    p.add_argument(
+        "-library_protocol",
+        default=None,
+        help="Optional library protocol (e.g. wgbs, wgbs_linear, emseq) for protocol-specific pairing",
+    )
     p.add_argument("--no-aot", action="store_true", help="Disable cached AOT Mojo build")
     args = p.parse_args(argv)
 
@@ -1448,6 +1474,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         os.environ["METHYLGRAPHER_WRITE_METH_TAGS"] = "1"
     if args.no_markdup is True or cfg.get("markdup") is False:
         os.environ["METHYLGRAPHER_LINEAR_MARKDUP"] = "0"
+    lib_proto_val = _pick(
+        args.library_protocol,
+        "library_protocol",
+        "METHYLGRAPHER_LIBRARY_PROTOCOL",
+        None,
+    )
+    lib_proto = str(lib_proto_val).strip().lower() if lib_proto_val else None
     use_aot = (not args.no_aot) and bool(cfg.get("use_aot", True))
 
     run_mojo_fq2bam_meth(
@@ -1465,6 +1498,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         target_accelerator=str(target_accel) if target_accel else None,
         bam_writer=bam_writer,
         use_aot=use_aot,
+        library_protocol=lib_proto,
     )
     print("MojoFq2bamMeth OK", args.out_bam)
     return 0

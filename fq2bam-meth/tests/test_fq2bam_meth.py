@@ -360,3 +360,67 @@ def test_should_use_wsl_rocm_sync(tmp_path: Path):
     assert _should_use_wsl_rocm_sync("amd", tmp_path / "missing_dxg") is False
 
 
+def test_run_mojo_linear_map_forwards_library_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from engine import fq2bam_meth as mod
+
+    seen_envs: list[dict[str, str]] = []
+
+    class _FakeProc:
+        stdout = iter([])
+
+        def wait(self) -> int:
+            return 0
+
+    def _fake_popen(cmd, **kwargs):
+        seen_envs.append(dict(kwargs.get("env") or {}))
+        return _FakeProc()
+
+    ref = tmp_path / "ref.c2t.fa"
+    fq1 = tmp_path / "r1.fq.gz"
+    fq2 = tmp_path / "r2.fq.gz"
+    out_bam = tmp_path / "out.bam"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    for p in (ref, fq1, fq2):
+        p.write_bytes(b"")
+
+    monkeypatch.setattr(mod, "popen_utf8", _fake_popen)
+    monkeypatch.setattr(mod, "_resolve_linear_mapper_bin", lambda *a, **kw: Path("/bin/true"))
+    monkeypatch.setattr(mod, "resolve_linear_engine", lambda: "fm")
+    monkeypatch.delenv("METHYLGRAPHER_LIBRARY_PROTOCOL", raising=False)
+
+    for proto in ("wgbs", "emseq"):
+        mod.run_mojo_linear_map(
+            c2t_ref=ref,
+            c2t_r1=fq1,
+            g2a_r2=fq2,
+            out_sam=tmp_path / "out.sam",
+            out_bam=out_bam,
+            device="amd",
+            k=15,
+            cache_dir=cache,
+            log=tmp_path / f"{proto}.log",
+            use_aot=True,
+            library_protocol=proto,
+        )
+    assert seen_envs[0]["METHYLGRAPHER_LIBRARY_PROTOCOL"] == "wgbs"
+    assert seen_envs[1]["METHYLGRAPHER_LIBRARY_PROTOCOL"] == "emseq"
+
+    mod.run_mojo_linear_map(
+        c2t_ref=ref,
+        c2t_r1=fq1,
+        g2a_r2=fq2,
+        out_sam=tmp_path / "out.sam",
+        out_bam=out_bam,
+        device="amd",
+        k=15,
+        cache_dir=cache,
+        log=tmp_path / "none.log",
+        use_aot=True,
+        library_protocol=None,
+    )
+    assert "METHYLGRAPHER_LIBRARY_PROTOCOL" not in seen_envs[2]
+
+

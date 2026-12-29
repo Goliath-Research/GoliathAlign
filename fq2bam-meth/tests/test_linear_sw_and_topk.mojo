@@ -8,6 +8,7 @@ from linear_gpu_fm import (
     _fm_banded_sw_host,
     _fm_pack_cand_meta,
     _fm_pe_pair_select_host,
+    _is_wgbs_protocol,
     _pack_bam_aln,
 )
 from std.sys import exit
@@ -448,5 +449,41 @@ def main() raises:
             1200, k1, k2, mq1, mq2,
         ),
     )
+
+    # 13. Protocol gating: WGBS-only tuning NEVER fires for EM-seq / enzymatic / empty
+    _assert_true("proto_wgbs", _is_wgbs_protocol("wgbs"))
+    _assert_true("proto_wgbs_linear", _is_wgbs_protocol("wgbs_linear"))
+    _assert_true("proto_wgbs_dash", _is_wgbs_protocol("WGBS-Linear"))
+    _assert_true("proto_bisulfite", _is_wgbs_protocol("bisulfite"))
+    _assert_true("proto_bsseq", _is_wgbs_protocol("bs-seq"))
+    _assert_false("proto_empty", _is_wgbs_protocol(""))
+    _assert_false("proto_emseq", _is_wgbs_protocol("emseq"))
+    _assert_false("proto_em_seq", _is_wgbs_protocol("em-seq"))
+    _assert_false("proto_em_under", _is_wgbs_protocol("em_seq"))
+    _assert_false("proto_enzymatic", _is_wgbs_protocol("enzymatic"))
+    _assert_false("proto_taps", _is_wgbs_protocol("taps"))
+    _assert_false("proto_wgs", _is_wgbs_protocol("wgs"))
+
+    # 14. Borderline cross-chr pair (gap=40): preserved in default/EM-seq (pen=35), rescued in WGBS (pen=52)
+    _assert_false(
+        "topk_emseq_preserves_gap40",
+        _fm_pe_pair_select_host(
+            sr1, sp1, ss_1, sm1, sd1, 150, sr2, sp2, ss_2, sm2, sd2, 150,
+            0, 1000, False, 0, 0, UInt32(0), 150, 60,
+            9, 8000, True, 0, 0, UInt32(0), 150, 60,
+            1200, k1, k2, mq1, mq2, 0,
+        ),
+    )
+    _assert_true(
+        "topk_wgbs_rescues_gap40",
+        _fm_pe_pair_select_host(
+            sr1, sp1, ss_1, sm1, sd1, 150, sr2, sp2, ss_2, sm2, sd2, 150,
+            0, 1000, False, 0, 0, UInt32(0), 150, 60,
+            9, 8000, True, 0, 0, UInt32(0), 150, 60,
+            1200, k1, k2, mq1, mq2, 1,
+        ),
+    )
+    _assert_eq("topk_wgbs_k1", k1, 0)
+    _assert_eq("topk_wgbs_k2", k2, 1)
 
     print("OK linear_sw_and_topk")

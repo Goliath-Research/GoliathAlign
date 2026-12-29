@@ -20,6 +20,7 @@ from gpu_kernels import (
     kernel_target_label,
     probe_device_context,
 )
+from linear_bam_merge import merge_sorted_bam_runs
 from linear_bgzf import MojoBamWriter
 from linear_extend import (
     fm_is_proper_fr_pair,
@@ -806,6 +807,19 @@ def _fm_pe_proper_fr_host(
     return isz >= 0 and isz <= max_insert
 
 
+def _is_wgbs_protocol(proto: String) -> Bool:
+    """Return True only for bisulfite WGBS protocols (never EM-seq / enzymatic / generic)."""
+    var p = proto.strip().lower()
+    return (
+        p == "wgbs"
+        or p == "wgbs_linear"
+        or p == "wgbs-linear"
+        or p == "bisulfite"
+        or p == "bs-seq"
+        or p == "bsseq"
+    )
+
+
 def _fm_pe_pair_select_host(
     rid1: List[Int],
     pos1: List[Int],
@@ -840,6 +854,7 @@ def _fm_pe_pair_select_host(
     mut out_k2: Int,
     mut out_mq1: Int,
     mut out_mq2: Int,
+    wgbs_mode: Int = 0,
 ) -> Bool:
     """Host-testable mirror of GPU ``fm_pe_pair_kernel`` Top-K joint selection."""
     out_k1 = -1
@@ -926,7 +941,9 @@ def _fm_pe_pair_select_host(
             if sc2[k] > best_se2:
                 best_se2 = sc2[k]
             k += 1
-        var unpaired_pen = 35 if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else 25
+        var cross_pen = 52 if wgbs_mode != 0 else 35
+        var same_pen = 32 if wgbs_mode != 0 else 25
+        var unpaired_pen = cross_pen if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else same_pen
         if best_jsc < best_se1 + best_se2 - unpaired_pen:
             return False
     var trunc1 = _fm_cand_truncated(meta1[best_k1])
@@ -4737,6 +4754,7 @@ def map_fastq_fm_gpu(
             src: Int64,
             dst: Int64,
             discordant: Bool,
+            wgbs_mode: Int64,
             out_rid: Pointer[Int32, MutAnyOrigin],
             out_pos: Pointer[UInt32, MutAnyOrigin],
             out_mapq: Pointer[UInt32, MutAnyOrigin],
@@ -4770,8 +4788,9 @@ def map_fastq_fm_gpu(
             var min_win = window if window >= 512 else Int64(512)
             if eff_win < min_win:
                 eff_win = min_win
-            if eff_win > 1500:
-                eff_win = 1500
+            var max_eff_win = Int64(2000) if wgbs_mode != 0 else Int64(1500)
+            if eff_win > max_eff_win:
+                eff_win = max_eff_win
             # Directional proper-FR search covering read-through overlap + [0, max_insert].
             var lo: Int64
             var hi: Int64
@@ -4796,6 +4815,8 @@ def map_fastq_fm_gpu(
             var score_budget = (qlen - 30) // 5
             if score_budget > budget:
                 budget = score_budget
+            if wgbs_mode != 0 and discordant and Int64(out_rid[unsafe_offset=dst]) != crid:
+                budget += 2
             if budget > qlen // 2:
                 budget = qlen // 2
             var q_base = dst * max_len
@@ -4969,11 +4990,11 @@ def map_fastq_fm_gpu(
                     var pair_bonus = Int64(15)
                     if not same_rid:
                         if old_dst_mq == 0:
-                            pair_bonus = 45
+                            pair_bonus = Int64(55) if wgbs_mode != 0 else Int64(45)
                         elif old_dst_mq < anchor_mq or old_dst_alen < 80:
-                            pair_bonus = 35
+                            pair_bonus = Int64(45) if wgbs_mode != 0 else Int64(35)
                         else:
-                            pair_bonus = 25
+                            pair_bonus = Int64(35) if wgbs_mode != 0 else Int64(25)
                     elif old_dst_mq == 0:
                         pair_bonus = 25
                     if best_sc + pair_bonus < old_dst_sc:
@@ -5029,6 +5050,7 @@ def map_fastq_fm_gpu(
             max_diff: Int64,
             max_soft: Int64,
             max_insert: Int64,
+            wgbs_mode: Int64,
             out_rid: Pointer[Int32, MutAnyOrigin],
             out_pos: Pointer[UInt32, MutAnyOrigin],
             out_mapq: Pointer[UInt32, MutAnyOrigin],
@@ -5102,7 +5124,7 @@ def map_fastq_fm_gpu(
                 dst = i1
             var ok = _fm_try_rescue_pair(
                 pac, contig_off, contig_len, n_contigs, l_pac, codes, read_lens,
-                max_len, window, max_diff, max_soft, max_insert, src, dst, discordant,
+                max_len, window, max_diff, max_soft, max_insert, src, dst, discordant, wgbs_mode,
                 out_rid, out_pos, out_mapq, out_flag, out_sl, out_sr, out_nm, out_indel,
             )
             if (not ok) and discordant:
@@ -5119,10 +5141,10 @@ def map_fastq_fm_gpu(
                     sr_d,
                     out_indel[unsafe_offset=dst],
                 )
-                if mq_src <= mq_dst + 30 or mq_dst >= 30 or (cross_chr and (mq_dst > 0 or sc_dst >= 60)):
+                if mq_src <= mq_dst + 30 or mq_dst >= 30 or (cross_chr and (wgbs_mode != 0 or mq_dst > 0 or sc_dst >= 60)):
                     _ = _fm_try_rescue_pair(
                         pac, contig_off, contig_len, n_contigs, l_pac, codes, read_lens,
-                        max_len, window, max_diff, max_soft, max_insert, dst, src, True,
+                        max_len, window, max_diff, max_soft, max_insert, dst, src, True, wgbs_mode,
                         out_rid, out_pos, out_mapq, out_flag, out_sl, out_sr, out_nm, out_indel,
                     )
 
@@ -5130,6 +5152,7 @@ def map_fastq_fm_gpu(
             read_lens: Pointer[UInt32, MutAnyOrigin],
             n_pairs: Int64,
             max_insert: Int64,
+            wgbs_mode: Int64,
             cand_rid: Pointer[Int32, MutAnyOrigin],
             cand_pos: Pointer[UInt32, MutAnyOrigin],
             cand_score: Pointer[Int16, MutAnyOrigin],
@@ -5274,7 +5297,9 @@ def map_fastq_fm_gpu(
                     if sv2 > best_se2:
                         best_se2 = sv2
                     t2 += 1
-                var unpaired_pen = Int64(35) if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else Int64(25)
+                var cross_pen = Int64(52) if wgbs_mode != 0 else Int64(35)
+                var same_pen = Int64(32) if wgbs_mode != 0 else Int64(25)
+                var unpaired_pen = cross_pen if (cur_rid1 >= 0 and cur_rid2 >= 0 and cur_rid1 != cur_rid2) else same_pen
                 if best_jsc < best_se1 + best_se2 - unpaired_pen:
                     return
             var wm1 = cand_meta[unsafe_offset=b1 + best_k1]
@@ -5495,6 +5520,8 @@ def map_fastq_fm_gpu(
         var max_adj = _env_int("METHYLGRAPHER_FM_ADJ", 8)
         var rescue_win = _env_int("METHYLGRAPHER_FM_RESCUE_WIN", 512)
         var fm_max_insert = _fm_pe_max_insert()
+        var lib_proto = _env_str("METHYLGRAPHER_LIBRARY_PROTOCOL", "").lower()
+        var wgbs_mode = Int64(1) if _is_wgbs_protocol(lib_proto) else Int64(0)
         var paired = fq2.byte_length() > 0
         var emit_bam = _path_is_bam(out_sam)
         var emit_kind = String("sam")
@@ -5517,6 +5544,10 @@ def map_fastq_fm_gpu(
             rescue_win,
             " paired=",
             paired,
+            " lib_proto=",
+            lib_proto if lib_proto.byte_length() > 0 else String("none"),
+            " wgbs_mode=",
+            wgbs_mode,
             " emit=",
             emit_kind,
         )
@@ -5573,10 +5604,7 @@ def map_fastq_fm_gpu(
         if md_raw == "0" or md_raw == "false" or md_raw == "no" or md_raw == "off":
             do_markdup = False
         if emit_bam:
-            use_mojo_bgzf = (
-                (not use_runs)
-                and (bam_writer.lower() != "python")
-            )
+            use_mojo_bgzf = bam_writer.lower() != "python"
             if use_mojo_bgzf:
                 mojo_bam_w = _open_mojo_bam_writer(index, out_sam, bam_threads, bam_level)
             else:
@@ -5606,7 +5634,7 @@ def map_fastq_fm_gpu(
                 " markdup=",
                 do_markdup,
                 " bgzf=",
-                String("mojo") if use_mojo_bgzf else String("python"),
+                mojo_bam_w.backend_name() if use_mojo_bgzf else String("python"),
             )
         else:
             fh = open_text_write(out_sam)
@@ -5791,6 +5819,7 @@ def map_fastq_fm_gpu(
             rescue_win: Int,
             max_insert: Int,
             paired: Bool,
+            wgbs_mode: Int64,
         ) raises:
             ctx.enqueue_copy(src_buf=host_bases, dst_buf=dev_bases)
             ctx.enqueue_copy(src_buf=host_lens, dst_buf=dev_lens)
@@ -5855,6 +5884,7 @@ def map_fastq_fm_gpu(
                     dev_lens.unsafe_ptr(),
                     Int64(n_pairs_pe),
                     Int64(max_insert),
+                    wgbs_mode,
                     dev_cand_rid.unsafe_ptr(),
                     dev_cand_pos.unsafe_ptr(),
                     dev_cand_score.unsafe_ptr(),
@@ -5889,6 +5919,7 @@ def map_fastq_fm_gpu(
                     Int64(max_diff),
                     Int64(max_soft),
                     Int64(max_insert),
+                    wgbs_mode,
                     dev_rid.unsafe_ptr(),
                     dev_pos.unsafe_ptr(),
                     dev_mapq.unsafe_ptr(),
@@ -6089,6 +6120,7 @@ def map_fastq_fm_gpu(
                         rescue_win,
                         fm_max_insert,
                         paired,
+                        wgbs_mode,
                     )
                 else:
                     _fm_fire_batch(
@@ -6150,6 +6182,7 @@ def map_fastq_fm_gpu(
                         rescue_win,
                         fm_max_insert,
                         paired,
+                        wgbs_mode,
                     )
             do_fire = False
             var t_ov0 = time_mod.perf_counter()
@@ -6781,6 +6814,7 @@ def map_fastq_fm_gpu(
                         rescue_win,
                         fm_max_insert,
                         paired,
+                        wgbs_mode,
                     )
                 else:
                     _fm_fire_batch(
@@ -6842,6 +6876,7 @@ def map_fastq_fm_gpu(
                         rescue_win,
                         fm_max_insert,
                         paired,
+                        wgbs_mode,
                     )
 
             var t_w0 = time_mod.perf_counter()
@@ -7195,8 +7230,17 @@ def map_fastq_fm_gpu(
                     n_reads = 0
                 t_sort = time_mod.perf_counter() - t_s0
                 t_g0s = time_mod.perf_counter()
-                n_dups = Int(py=bam_runs.merge_into(bam_w, do_markdup))
-                bam_w.close()
+                if use_mojo_bgzf:
+                    n_dups = merge_sorted_bam_runs(
+                        mojo_bam_w,
+                        String(bam_runs.runs_dir()),
+                        Int(py=bam_runs.n_runs()),
+                        do_markdup,
+                    )
+                    mojo_bam_w.close()
+                else:
+                    n_dups = Int(py=bam_runs.merge_into(bam_w, do_markdup))
+                    bam_w.close()
             else:
                 if n_reads > 0:
                     n_dups = gpu_sort_markdup(
