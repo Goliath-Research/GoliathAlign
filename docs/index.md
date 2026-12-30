@@ -2,7 +2,7 @@
 
 GoliathAlign is a standalone Mojo 1.4 / MAX 27.1 toolkit for bisulfite, pangenome graph, and Nanopore long-read methylome alignment. It runs on Linux x86-64, Linux ARM64, and macOS Apple Silicon across CPU, NVIDIA CUDA, AMD HIP, Apple Metal, and MAX hardware plugins through Mojo `DeviceContext`.
 
-The linear command, `MojoFq2bamMeth`, maps a paired FASTQ against a C→T reference the way [bwa-meth](https://github.com/brentp/bwa-meth) and NVIDIA Clara Parabricks `fq2bam_meth` do, using SIMD FASTQ conversion and a pure-Mojo parallel BGZF BAM writer plus a QC JSON report. `Align` and `MojoGiraffe` map reads onto C→T and G→A genome graphs and write GAF; `MethylCall` turns that GAF into per-cytosine methylation counts; `MojoLongReadAlign` and `MojoMotifProfile` handle Nanopore long-read alignment and bacterial RM motif discovery.
+The linear command, `MojoFq2bamMeth`, maps a paired FASTQ against a C→T reference the way [bwa-meth](https://github.com/brentp/bwa-meth) and NVIDIA Clara Parabricks `fq2bam_meth` do, using SIMD FASTQ conversion and `bgzf=libdeflate` default parallel BGZF BAM writing (with pure-Mojo `linear_bgzf.mojo` fallback) plus a QC JSON report. `Align` and `MojoGiraffe` map reads onto C→T and G→A genome graphs and write GAF; `MethylCall` turns that GAF into per-cytosine methylation counts; `MojoLongReadAlign` and `MojoMotifProfile` handle Nanopore long-read alignment and bacterial RM motif discovery.
 
 Install a checkout with pixi, run inside the unified Ubuntu 26.04 multi-arch container (`goliath-worker`), or unpack the historical Ubuntu 22.04 host runtime from release `0.1.0-jammy`. The canonical command is `goliath-align` (`methylGrapher` is preserved as a compatibility shim).
 
@@ -12,6 +12,7 @@ Install a checkout with pixi, run inside the unified Ubuntu 26.04 multi-arch con
 | Hosts, devices, and aligner engines | [Platforms and engines](platforms.md) |
 | Linear BAM aligner | [Linear alignment](linear.md) |
 | Graph GAF aligner and methylation calls | [Graph alignment](graph.md) |
+| Benchmarks and hardware parity | [Benchmarks and parity](benchmarks.md) |
 | Every command, with inputs and outputs | [Command line](cli.md) |
 | `v0.1.0-jammy` tarball | [Release 0.1.0-jammy](release.md) |
 
@@ -22,6 +23,8 @@ Package notes that sit next to the code:
 | `fq2bam-meth/docs/LINEAR_FQ2BAM_SPEC.md` | Linear pipeline, devices, environment variables |
 | `fq2bam-meth/docs/LINEAR_ENGINES.md` | `fm`, `parity`, and `speed` |
 | `fq2bam-meth/docs/LINEAR_PARITY.md` | Clara `fq2bam_meth` concordance harness |
+| `fq2bam-meth/docs/PARITY_REPORT_NVIDIA_A100_2026_12.md` | NVIDIA A100-SXM4-80GB parity evaluation (`dd9e7aa`) |
+| `fq2bam-meth/docs/PARITY_REPORT_AMD_GFX1150_2026_12.md` | AMD Radeon 890M (`gfx1150`) parity evaluation |
 | `fq2bam-meth/docs/BENCHMARK_FQ2BAM_METH.md` | Linear wall-clock notes |
 | `giraffe/docs/GIRAFFE_SPEC.md` | GBZ / GFA GAF contract |
 | `giraffe/docs/BENCHMARK_GIRAFFE.md` | Giraffe timing notes |

@@ -52,7 +52,7 @@ Optional:
 | `-t` | `METHYLGRAPHER_BWA_THREADS` or 16. Threads for BWA and for `samtools sort` / `markdup`. The Mojo `fm` mapper does not use this as a map-thread count. |
 | `-device` | `METHYLGRAPHER_ALIGN_DEVICE` or `auto` (`cpu`, `nvidia`, `amd`, `apple`, or MAX plugin `<api>` / `plugin:<api>`) |
 | `-target_accelerator` | Explicit `--target-accelerator` forwarded to `mojo build` / `mojo run` (e.g. `nvidia:sm_90`, `amdgpu:gfx942`, `apple-m`, `opencl`) |
-| `-bam_writer` | `mojo` (default pure-Mojo parallel BGZF via `linear_bgzf.mojo` on `fm` one-shot) or `python` (`bam_emit.py`) |
+| `-bam_writer` | `mojo` (default coordinate-sorted, duplicate-marked BGZF writer on `fm` one-shot, using `METHYLGRAPHER_BGZF_BACKEND=libdeflate` default parallel C `libdeflate` with pure-Mojo `linear_bgzf.mojo` fallback) or `python` (`bam_emit.py`) |
 | `--no-aot` | Disable cached AOT `mojo build` binary reuse and run via `mojo run` |
 | `-work_dir` | A new temporary directory `mojo_fq2bam_*` |
 | `-k` | `METHYLGRAPHER_LINEAR_K` or 15 |
@@ -78,7 +78,7 @@ Stdout on success is `MojoFq2bamMeth OK` plus the BAM path.
 
 ## Clara concordance harness
 
-`fq2bam-meth/scripts/parity_linear_parabricks_vs_mojo.sh` runs this command and, unless `--skip-clara` is set, Clara `fq2bam_meth`. Clara uses `pbrun` on `PATH` when it is present, otherwise Docker image `METHYL_PARABRICKS_IMAGE` (default `nvcr.io/nvidia/clara/clara-parabricks:4.5.1-1`).
+`fq2bam-meth/scripts/parity_linear_parabricks_vs_mojo.sh` runs this command and, unless `--skip-clara` is set, Clara `fq2bam_meth`. See [Benchmarks and parity](benchmarks.md) for verified NVIDIA A100 (`dd9e7aa`) and AMD Radeon 890M (`gfx1150`) results. Clara uses `pbrun` on `PATH` when it is present, otherwise Docker image `METHYL_PARABRICKS_IMAGE` (default `nvcr.io/nvidia/clara/clara-parabricks:4.5.1-1`).
 
 The script's default sample directory is `/work/samples/parabricks_sample`. It writes:
 

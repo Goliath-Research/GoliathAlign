@@ -18,6 +18,7 @@ nav:
   - Platforms and engines: platforms.md
   - Linear alignment: linear.md
   - Graph alignment: graph.md
+  - Benchmarks and parity: benchmarks.md
   - Command line: cli.md
   - Release 0.1.0-jammy: release.md
 
