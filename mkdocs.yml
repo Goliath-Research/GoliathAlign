@@ -8,9 +8,30 @@ strict: true
 
 theme:
   name: material
+  palette:
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
   features:
     - navigation.sections
+    - navigation.top
+    - navigation.path
+    - toc.follow
+    - search.suggest
+    - search.highlight
     - content.code.copy
+
+extra_css:
+  - stylesheets/goliath.css
 
 nav:
   - Overview: index.md
